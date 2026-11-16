@@ -1,0 +1,57 @@
+#pragma once
+
+#include <cstdint>
+#include <iosfwd>
+#include <variant>
+
+namespace pgtable_sim {
+
+enum class TraceOperation { map, unmap };
+
+struct TraceEvent {
+	struct TableAllocated {
+		int level;
+		std::uint64_t iova;
+	};
+
+	struct MappingChanged {
+		TraceOperation operation;
+		int level;
+		std::uint64_t iova;
+		std::uint64_t span_bytes;
+		std::uint64_t paddr;
+	};
+
+	struct OperationCompleted {
+		TraceOperation operation;
+		std::uint64_t mapping_size {};
+		std::uint64_t num_pgtables {};
+		std::uint64_t num_empty_pgtables {};
+		std::uint64_t num_maps {};
+		std::uint64_t num_unmaps {};
+	};
+
+	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted>;
+
+	int domain;
+	Payload payload;
+	std::uint64_t sequence = 0;  // Assigned by Trace::record.
+};
+
+class Trace {
+public:
+	// The stream must outlive this trace.
+	explicit Trace(std::ostream& output) noexcept;
+
+	void record(TraceEvent event) noexcept;
+	bool failed() const noexcept { return failed_; }
+
+private:
+	void record_jsonl(const TraceEvent& event);
+
+	std::ostream& output_;
+	std::uint64_t next_sequence_ = 0;
+	bool failed_                 = false;
+};
+
+}  // namespace pgtable_sim

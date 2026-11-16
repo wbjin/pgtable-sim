@@ -1,0 +1,7 @@
+{"sequence":0,"event":"table_alloc","domain":0,"level":0,"iova":0}
+{"sequence":1,"event":"table_alloc","domain":0,"level":1,"iova":0}
+{"sequence":2,"event":"table_alloc","domain":0,"level":2,"iova":0}
+{"sequence":3,"event":"mapping_added","domain":0,"level":2,"iova":0,"span_bytes":4096,"paddr":0}
+{"sequence":4,"event":"op_complete","domain":0,"operation":"map","mapping_size":4096,"num_pgtables":3,"num_empty_pgtables":0,"num_maps":1,"num_unmaps":0}
+{"sequence":5,"event":"mapping_removed","domain":0,"level":2,"iova":0,"span_bytes":4096,"paddr":0}
+{"sequence":6,"event":"op_complete","domain":0,"operation":"unmap","mapping_size":0,"num_pgtables":3,"num_empty_pgtables":1,"num_maps":1,"num_unmaps":1}
