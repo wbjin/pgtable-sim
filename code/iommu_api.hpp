@@ -26,7 +26,7 @@ enum class PG_SIZES : std::size_t {
 class PageTable {
 public:
 	struct Mapping {
-		paddr_t paddr {};
+		paddr_t paddr{};
 	};
 
 	enum class EntryError {
@@ -56,13 +56,13 @@ public:
 private:
 	friend std::ostream& operator<<(std::ostream& out, const PageTable& table);
 
-	std::unordered_map<std::size_t, Entry> table_ {};
-	PG_SIZES pg_size_ {};
-	vaddr_t base_iova_ {};
-	std::size_t span_size_ {};
-  std::size_t block_size_ {};
-	int level_ {};
-	int levels_ {};
+	std::unordered_map<std::size_t, Entry> table_{};
+	PG_SIZES pg_size_{};
+	vaddr_t base_iova_{};
+	std::size_t span_size_{};
+	std::size_t block_size_{};
+	int level_{};
+	int levels_{};
 };
 
 class IOMMU {
@@ -71,14 +71,14 @@ public:
 
 	struct Stats {
 		struct LevelStats {
-			std::uint64_t num_pgtables {};
-			std::uint64_t num_empty_pgtables {};
+			std::uint64_t num_pgtables{};
+			std::uint64_t num_empty_pgtables{};
 		};
 
 		std::vector<LevelStats> per_level;
-		std::uint64_t num_maps {};
-		std::uint64_t num_unmaps {};
-		vaddr_t mapping_size {};
+		std::uint64_t num_maps{};
+		std::uint64_t num_unmaps{};
+		vaddr_t mapping_size{};
 	};
 
 	IOMMU(PG_SIZES page_size, int levels, std::shared_ptr<Trace> trace = {});
@@ -86,7 +86,7 @@ public:
 	MAP_RESULT map(int domain, vaddr_t iova, paddr_t paddr, std::size_t size);
 	std::size_t unmap(int domain, vaddr_t iova, std::size_t size);
 
-  Stats get_stats(int domain) const;
+	Stats get_stats(int domain) const;
 
 private:
 	void record(const TraceEvent& event) const noexcept;
@@ -94,8 +94,8 @@ private:
 
 	struct Domain {
 		Domain(PG_SIZES page_size, int levels)
-		  : root(page_size, 0, 0, levels),
-		    stats {.per_level = std::vector<Stats::LevelStats>(levels)} {
+		    : root(page_size, 0, 0, levels),
+		      stats{.per_level = std::vector<Stats::LevelStats>(levels)} {
 			stats.per_level[0] = {.num_pgtables = 1, .num_empty_pgtables = 1};
 		}
 
@@ -112,4 +112,4 @@ private:
 std::ostream& operator<<(std::ostream& out, const PageTable& table);
 std::ostream& operator<<(std::ostream& out, const IOMMU::Stats& stats);
 
-}  // namespace pgtable_sim
+} // namespace pgtable_sim

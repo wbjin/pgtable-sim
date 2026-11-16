@@ -24,18 +24,18 @@ struct TraceEvent {
 
 	struct OperationCompleted {
 		TraceOperation operation;
-		std::uint64_t mapping_size {};
-		std::uint64_t num_pgtables {};
-		std::uint64_t num_empty_pgtables {};
-		std::uint64_t num_maps {};
-		std::uint64_t num_unmaps {};
+		std::uint64_t mapping_size{};
+		std::uint64_t num_pgtables{};
+		std::uint64_t num_empty_pgtables{};
+		std::uint64_t num_maps{};
+		std::uint64_t num_unmaps{};
 	};
 
 	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted>;
 
 	int domain;
 	Payload payload;
-	std::uint64_t sequence = 0;  // Assigned by Trace::record.
+	std::uint64_t sequence = 0; // Assigned by Trace::record.
 };
 
 class Trace {
@@ -54,4 +54,4 @@ private:
 	bool failed_                 = false;
 };
 
-}  // namespace pgtable_sim
+} // namespace pgtable_sim

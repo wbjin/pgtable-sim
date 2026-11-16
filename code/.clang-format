@@ -1,0 +1,15 @@
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: Latest
+IndentWidth: 2
+ContinuationIndentWidth: 2
+TabWidth: 2
+UseTab: ForIndentation
+ColumnLimit: 100
+BreakBeforeBraces: Attach
+PointerAlignment: Left
+SortIncludes: CaseSensitive
+InsertNewlineAtEOF: true
+AlignConsecutiveAssignments: Consecutive
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: Never
