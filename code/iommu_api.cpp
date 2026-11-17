@@ -89,9 +89,9 @@ std::reference_wrapper<PageTable> PageTable::create_child(vaddr_t addr) {
 		throw std::runtime_error("Entry already exists");
 
 	vaddr_t child_base_iova = base_iova_ + index * block_size_at_level(pg_size_, level_, levels_);
-	table_.insert(
-	  {index, std::make_unique<PageTable>(pg_size_, child_base_iova, level_ + 1, levels_)});
-	return std::ref(*std::get<Child>(table_.at(index)));
+	const auto entry = table_.insert(
+	  {index, std::make_unique<PageTable>(pg_size_, child_base_iova, level_ + 1, levels_)}).first;
+	return std::ref(*std::get<Child>(entry->second));
 }
 
 void PageTable::create_mapping(vaddr_t addr, paddr_t paddr) {
@@ -102,10 +102,9 @@ void PageTable::create_mapping(vaddr_t addr, paddr_t paddr) {
 		throw std::invalid_argument("IOVA or paddr not aligned to block size");
 
 	const auto index = get_addr_index(addr, level_, levels_, pg_size_);
-	if (table_.contains(index))
+	const bool inserted = table_.try_emplace(index, Mapping{paddr}).second;
+	if (!inserted)
 		throw std::invalid_argument("IOVA already contains child table or mapping");
-
-	table_.insert({index, Mapping{paddr}});
 }
 
 void PageTable::erase_mapping(vaddr_t addr) {

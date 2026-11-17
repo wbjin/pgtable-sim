@@ -24,3 +24,5 @@ build_local/*
 
 test-output
 test-input
+
+*.out

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <string>
 #include <variant>
 
 namespace pgtable_sim {
@@ -35,21 +37,31 @@ struct TraceEvent {
 
 	int domain;
 	Payload payload;
-	std::uint64_t sequence = 0; // Assigned by Trace::record.
 };
 
 class Trace {
 public:
+	enum class Method { jsonl, text };
+
 	// The stream must outlive this trace.
 	explicit Trace(std::ostream& output) noexcept;
+	Trace(std::ostream& output, Method method, std::size_t page_size, int levels) noexcept;
 
 	void record(TraceEvent event) noexcept;
+	void flush() noexcept;
 	bool failed() const noexcept { return failed_; }
 
 private:
-	void record_jsonl(const TraceEvent& event);
+	static constexpr std::size_t events_per_batch = 4000;
+
+	void record_jsonl(const TraceEvent& event, std::string& line);
+	void record_text(const TraceEvent& event, std::string& line);
+	void write_batch();
 
 	std::ostream& output_;
+	Method method_;
+	std::string batch_;
+	std::size_t batch_events_    = 0;
 	std::uint64_t next_sequence_ = 0;
 	bool failed_                 = false;
 };

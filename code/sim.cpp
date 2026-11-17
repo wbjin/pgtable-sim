@@ -40,7 +40,9 @@ template <typename Integer> Integer read_number(std::istringstream& command) {
 	return value;
 }
 
-void replay(std::istream& input, const std::shared_ptr<Trace>& trace, std::size_t& line_number) {
+void replay(std::istream& input, std::ostream& output, Trace::Method method,
+            std::size_t& line_number) {
+	std::shared_ptr<Trace> trace;
 	std::optional<IOMMU> iommu;
 	std::string line;
 	while (std::getline(input, line)) {
@@ -64,6 +66,7 @@ void replay(std::istream& input, const std::shared_ptr<Trace>& trace, std::size_
 				throw std::runtime_error("Page size must be 4096 or 16384");
 			if (levels < 1 || levels > 4)
 				throw std::runtime_error("Depth must be between 1 and 4");
+			trace = std::make_shared<Trace>(output, method, page_size, levels);
 			iommu.emplace(static_cast<PG_SIZES>(page_size), levels, trace);
 		} else if (operation == "domain_alloc") {
 			iommu->domain_alloc();
@@ -93,9 +96,12 @@ void replay(std::istream& input, const std::shared_ptr<Trace>& trace, std::size_
 		throw std::runtime_error("Could not read workload");
 	if (!iommu)
 		throw std::runtime_error("Missing iommu configuration");
+	trace->flush();
+	if (trace->failed())
+		throw std::runtime_error("Could not finish writing trace");
 }
 
-void run_workload(const fs::path& input_path, const fs::path& output_path) {
+void run_workload(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
 	std::ifstream input(input_path);
 	if (!input)
 		throw std::runtime_error("Could not open workload");
@@ -108,8 +114,7 @@ void run_workload(const fs::path& input_path, const fs::path& output_path) {
 
 	std::size_t line_number = 0;
 	try {
-		const auto trace = std::make_shared<Trace>(output);
-		replay(input, trace, line_number);
+		replay(input, output, method, line_number);
 		output.close();
 		if (!output)
 			throw std::runtime_error("Could not finish writing trace");
@@ -126,9 +131,21 @@ void run_workload(const fs::path& input_path, const fs::path& output_path) {
 } // namespace
 
 int main(int argc, char* argv[]) {
-	if (argc != 3) {
-		std::cerr << "Usage: " << argv[0] << " <input-directory> <output-directory>\n";
+	if (argc != 3 && argc != 5) {
+		std::cerr << "Usage: " << argv[0]
+		          << " <input-directory> <output-directory> [--format jsonl|text]\n";
 		return 1;
+	}
+
+	Trace::Method method = Trace::Method::jsonl;
+	if (argc == 5) {
+		const std::string_view format = argv[4];
+		if (std::string_view(argv[3]) != "--format" || (format != "jsonl" && format != "text")) {
+			std::cerr << "Expected --format jsonl or --format text\n";
+			return 1;
+		}
+		if (format == "text")
+			method = Trace::Method::text;
 	}
 
 	try {
@@ -150,9 +167,9 @@ int main(int argc, char* argv[]) {
 		bool failed = false;
 		for (const auto& workload : workloads) {
 			auto output_path = output_directory / workload.filename();
-			output_path += ".jsonl";
+			output_path += method == Trace::Method::text ? ".trace" : ".jsonl";
 			try {
-				run_workload(workload, output_path);
+				run_workload(workload, output_path, method);
 			} catch (const std::exception& error) {
 				std::cerr << workload << ": " << error.what() << '\n';
 				failed = true;
