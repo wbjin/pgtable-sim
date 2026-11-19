@@ -21,9 +21,8 @@ constexpr auto decimal_pairs = [] {
 	return pairs;
 }();
 
-template <typename Integer>
-char* write_decimal_backward(char* end, Integer value) {
-	using Unsigned = std::make_unsigned_t<Integer>;
+template <typename Integer> char* write_decimal_backward(char* end, Integer value) {
+	using Unsigned     = std::make_unsigned_t<Integer>;
 	Unsigned magnitude = static_cast<Unsigned>(value);
 	if constexpr (std::is_signed_v<Integer>) {
 		// Take the magnitude in unsigned arithmetic so the signed minimum fits.
@@ -34,18 +33,18 @@ char* write_decimal_backward(char* end, Integer value) {
 	char* begin = end;
 	while (magnitude >= 100) {
 		const auto quotient = magnitude / 100;
-		const auto& pair = decimal_pairs[magnitude - quotient * 100];
-		*--begin = pair[1];
-		*--begin = pair[0];
-		magnitude = quotient;
+		const auto& pair    = decimal_pairs[magnitude - quotient * 100];
+		*--begin            = pair[1];
+		*--begin            = pair[0];
+		magnitude           = quotient;
 	}
 
 	if (magnitude < 10) {
 		*--begin = static_cast<char>('0' + magnitude);
 	} else {
 		const auto& pair = decimal_pairs[magnitude];
-		*--begin = pair[1];
-		*--begin = pair[0];
+		*--begin         = pair[1];
+		*--begin         = pair[0];
 	}
 
 	if constexpr (std::is_signed_v<Integer>) {
@@ -59,7 +58,7 @@ template <typename Integer>
 void append_number(std::string& line, std::string_view field, Integer value) {
 	// One extra decimal digit and a possible minus sign.
 	char digits[std::numeric_limits<Integer>::digits10 + 2];
-	char* const end = digits + sizeof(digits);
+	char* const end         = digits + sizeof(digits);
 	const char* const begin = write_decimal_backward(end, value);
 	line.append(field);
 	line.append(begin, static_cast<std::size_t>(end - begin));
