@@ -1,5 +1,7 @@
 #pragma once
 
+#include "shared.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -14,14 +16,6 @@ namespace pgtable_sim {
 class Trace;
 struct TraceEvent;
 enum class TraceOperation;
-
-using paddr_t = std::uint64_t;
-using vaddr_t = std::uint64_t;
-
-enum class PG_SIZES : std::size_t {
-	SIZE_4_KIB  = 4 * 1024,
-	SIZE_16_KIB = 16 * 1024,
-};
 
 class PageTable {
 public:
