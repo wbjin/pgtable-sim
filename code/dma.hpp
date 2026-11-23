@@ -5,9 +5,15 @@
 #include <cstddef>
 #include <expected>
 #include <map>
+#include <memory>
 #include <string>
+#include <unordered_map>
 
 namespace pgtable_sim {
+
+class MM;
+class IOMMU;
+class Trace;
 
 class IOVAAllocator {
 public:
@@ -24,6 +30,34 @@ private:
 	vaddr_t end_{};
 
 	std::map<vaddr_t, std::size_t> reservations_{};
+};
+
+class DMA {
+public:
+	// Share the simulation's MM and IOMMU. Each domain gets this IOVA geometry.
+	DMA(std::shared_ptr<MM> mm, std::shared_ptr<IOMMU> iommu, std::size_t granule, vaddr_t start,
+	    vaddr_t end, std::shared_ptr<Trace> trace = {});
+
+	// Create an IOMMU domain and its corresponding IOVA allocator.
+	int domain_alloc();
+
+	// Map existing physical backing and return its DMA address, including the offset.
+	std::expected<vaddr_t, std::string> map_pages(int domain, paddr_t page_base, std::size_t offset,
+	                                              std::size_t size_bytes, vaddr_t address_limit);
+
+	std::expected<void, std::string> unmap_pages(int domain, vaddr_t dma_address,
+	                                             std::size_t size_bytes);
+
+private:
+	std::shared_ptr<MM> mm_;
+	std::shared_ptr<IOMMU> iommu_;
+	std::shared_ptr<Trace> trace_;
+	std::size_t granule_{};
+	vaddr_t start_{};
+	vaddr_t end_{};
+
+	// IOMMU domain ID to its IOVA allocator.
+	std::unordered_map<int, IOVAAllocator> iova_allocators_{};
 };
 
 } // namespace pgtable_sim
