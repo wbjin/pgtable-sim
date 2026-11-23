@@ -68,15 +68,15 @@ void replay(std::istream& input, std::ostream& output, Trace::Method method,
 				throw std::runtime_error("Depth must be between 1 and 4");
 			trace = std::make_shared<Trace>(output, method, page_size, levels);
 			iommu.emplace(static_cast<PG_SIZES>(page_size), levels, trace);
-		} else if (operation == "domain_alloc") {
+		} else if (operation == "iommu_domain_alloc") {
 			iommu->domain_alloc();
-		} else if (operation == "map") {
+		} else if (operation == "iommu_map") {
 			const auto domain = read_number<int>(command);
 			const auto iova   = read_number<vaddr_t>(command);
 			const auto paddr  = read_number<paddr_t>(command);
 			const auto size   = read_number<std::size_t>(command);
 			iommu->map(domain, iova, paddr, size);
-		} else if (operation == "unmap") {
+		} else if (operation == "iommu_unmap") {
 			const auto domain = read_number<int>(command);
 			const auto iova   = read_number<vaddr_t>(command);
 			const auto size   = read_number<std::size_t>(command);
