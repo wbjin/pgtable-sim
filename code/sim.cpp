@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -43,6 +44,50 @@ template <typename Integer> Integer read_number(std::istringstream& command) {
 	return value;
 }
 
+// Physical allocations have no domain. DMA addresses belong to one domain.
+struct Binding {
+	std::uint64_t address;
+	std::optional<int> domain;
+	bool operator==(const Binding&) const = default;
+};
+
+using Bindings = std::unordered_map<std::string, Binding>;
+
+std::string read_name(std::istringstream& input, char prefix) {
+	std::string name;
+	input >> name;
+	constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+	if (name.size() < 2 || name.front() != prefix || letters.find(name[1]) == letters.npos ||
+	    name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789",
+	                           2) != name.npos)
+		throw std::runtime_error("Invalid result name: " + name);
+	return name.substr(1);
+}
+
+std::optional<std::string> read_result_name(std::istringstream& input, const Bindings& bindings) {
+	input >> std::ws;
+	if (input.eof())
+		return std::nullopt;
+	auto name = read_name(input, '@');
+	if (bindings.contains(name))
+		throw std::runtime_error("Result already bound: " + name);
+	return name;
+}
+
+std::uint64_t read_address(std::istringstream& input, const Bindings& bindings,
+                           std::optional<int> domain = std::nullopt) {
+	input >> std::ws;
+	if (input.peek() != '$')
+		return read_number<std::uint64_t>(input);
+	const auto name = read_name(input, '$');
+	const auto it   = bindings.find(name);
+	if (it == bindings.end())
+		throw std::runtime_error("Unknown result: " + name);
+	if (it->second.domain != domain)
+		throw std::runtime_error("Wrong address type or DMA domain for " + name);
+	return it->second.address;
+}
+
 struct IOMMUConfig {
 	std::size_t page_size;
 	int levels;
@@ -57,6 +102,7 @@ struct MMConfig {
 
 struct MMAllocPages {
 	std::uint32_t order;
+	std::optional<std::string> result;
 };
 
 struct MMFreePages {
@@ -93,6 +139,7 @@ struct DMAMapPages {
 	std::size_t offset;
 	std::size_t size;
 	vaddr_t address_limit;
+	std::optional<std::string> result;
 };
 
 struct DMAUnmapPages {
@@ -105,7 +152,8 @@ using Command =
   std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, IOMMUDomainAlloc, IOMMUMap,
                IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages, DMAUnmapPages>;
 
-Command parse_command(const std::string& operation, std::istringstream& input) {
+Command parse_command(const std::string& operation, std::istringstream& input,
+                      const Bindings& bindings) {
 	Command command;
 	if (operation == "iommu") {
 		command = IOMMUConfig{read_number<std::size_t>(input), read_number<int>(input)};
@@ -113,14 +161,14 @@ Command parse_command(const std::string& operation, std::istringstream& input) {
 		command = MMConfig{read_number<std::size_t>(input), read_number<paddr_t>(input),
 		                   read_number<std::size_t>(input), read_number<std::uint32_t>(input)};
 	} else if (operation == "mm_alloc_pages") {
-		command = MMAllocPages{read_number<std::uint32_t>(input)};
+		command = MMAllocPages{read_number<std::uint32_t>(input), read_result_name(input, bindings)};
 	} else if (operation == "mm_free_pages") {
-		command = MMFreePages{read_number<paddr_t>(input), read_number<std::uint32_t>(input)};
+		command = MMFreePages{read_address(input, bindings), read_number<std::uint32_t>(input)};
 	} else if (operation == "iommu_domain_alloc") {
 		command = IOMMUDomainAlloc{};
 	} else if (operation == "iommu_map") {
 		command = IOMMUMap{read_number<int>(input), read_number<vaddr_t>(input),
-		                   read_number<paddr_t>(input), read_number<std::size_t>(input)};
+		                   read_address(input, bindings), read_number<std::size_t>(input)};
 	} else if (operation == "iommu_unmap") {
 		command = IOMMUUnmap{read_number<int>(input), read_number<vaddr_t>(input),
 		                     read_number<std::size_t>(input)};
@@ -130,12 +178,13 @@ Command parse_command(const std::string& operation, std::istringstream& input) {
 	} else if (operation == "dma_domain_alloc") {
 		command = DMADomainAlloc{};
 	} else if (operation == "dma_map_pages") {
-		command = DMAMapPages{read_number<int>(input), read_number<paddr_t>(input),
+		command = DMAMapPages{read_number<int>(input),         read_address(input, bindings),
 		                      read_number<std::size_t>(input), read_number<std::size_t>(input),
-		                      read_number<vaddr_t>(input)};
+		                      read_number<vaddr_t>(input),     read_result_name(input, bindings)};
 	} else if (operation == "dma_unmap_pages") {
-		command = DMAUnmapPages{read_number<int>(input), read_number<vaddr_t>(input),
-		                        read_number<std::size_t>(input)};
+		const auto domain = read_number<int>(input);
+		command =
+		  DMAUnmapPages{domain, read_address(input, bindings, domain), read_number<std::size_t>(input)};
 	} else {
 		throw std::runtime_error("Unknown operation: " + operation);
 	}
@@ -153,6 +202,7 @@ struct ReplayState {
 	std::shared_ptr<MM> mm;
 	std::shared_ptr<IOMMU> iommu;
 	std::optional<DMA> dma;
+	Bindings bindings;
 };
 
 void execute(ReplayState& state, const IOMMUConfig& command) {
@@ -183,6 +233,8 @@ void execute(ReplayState& state, const MMAllocPages& command) {
 	const auto allocation = state.mm->alloc_pages(command.order);
 	if (!allocation)
 		throw std::runtime_error("MM allocation failed: " + allocation.error());
+	if (command.result)
+		state.bindings.emplace(*command.result, Binding{*allocation, std::nullopt});
 }
 
 void execute(ReplayState& state, const MMFreePages& command) {
@@ -191,6 +243,9 @@ void execute(ReplayState& state, const MMFreePages& command) {
 	const auto released = state.mm->__free_pages(command.base, command.order);
 	if (!released)
 		throw std::runtime_error("MM free failed: " + released.error());
+	std::erase_if(state.bindings, [&](const auto& entry) {
+		return entry.second == Binding{command.base, std::nullopt};
+	});
 }
 
 void execute(ReplayState& state, const IOMMUDomainAlloc&) { state.iommu->domain_alloc(); }
@@ -230,6 +285,8 @@ void execute(ReplayState& state, const DMAMapPages& command) {
 	  command.domain, command.page_base, command.offset, command.size, command.address_limit);
 	if (!mapped)
 		throw std::runtime_error("DMA map failed: " + mapped.error());
+	if (command.result)
+		state.bindings.emplace(*command.result, Binding{*mapped, command.domain});
 }
 
 void execute(ReplayState& state, const DMAUnmapPages& command) {
@@ -237,11 +294,14 @@ void execute(ReplayState& state, const DMAUnmapPages& command) {
 	  require_dma(state).unmap_pages(command.domain, command.dma_address, command.size);
 	if (!unmapped)
 		throw std::runtime_error("DMA unmap failed: " + unmapped.error());
+	std::erase_if(state.bindings, [&](const auto& entry) {
+		return entry.second == Binding{command.dma_address, command.domain};
+	});
 }
 
 void replay(std::istream& input, std::ostream& output, Trace::Method method,
             std::size_t& line_number) {
-	ReplayState state{output, method, {}, {}, {}, {}};
+	ReplayState state{output, method, {}, {}, {}, {}, {}};
 	std::string line;
 	while (std::getline(input, line)) {
 		++line_number;
@@ -252,7 +312,7 @@ void replay(std::istream& input, std::ostream& output, Trace::Method method,
 		if (!state.iommu && operation != "iommu")
 			throw std::runtime_error("Expected iommu <page_size> <levels> first");
 
-		const auto command = parse_command(operation, arguments);
+		const auto command = parse_command(operation, arguments, state.bindings);
 		std::visit([&](const auto& parsed) { execute(state, parsed); }, command);
 		if (state.trace->failed())
 			throw std::runtime_error("Could not write trace");
