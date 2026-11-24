@@ -14,6 +14,7 @@ namespace pgtable_sim {
 class MM;
 class IOMMU;
 class Trace;
+struct TraceEvent;
 
 class IOVAAllocator {
 public:
@@ -49,6 +50,8 @@ public:
 	                                             std::size_t size_bytes);
 
 private:
+	void record(const TraceEvent& event) const noexcept;
+
 	std::shared_ptr<MM> mm_;
 	std::shared_ptr<IOMMU> iommu_;
 	std::shared_ptr<Trace> trace_;

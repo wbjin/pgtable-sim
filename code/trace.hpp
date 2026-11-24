@@ -33,7 +33,19 @@ struct TraceEvent {
 		std::uint64_t num_unmaps{};
 	};
 
-	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted>;
+	struct DMAMapPagesCompleted {
+		std::uint64_t req_size_bytes;
+		std::uint64_t iova;
+		std::uint64_t physical_base;
+		std::uint64_t mapped_size;
+	};
+
+	struct DMAUnmapPagesCompleted {
+		std::uint64_t dma_address;
+	};
+
+	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted,
+	                             DMAMapPagesCompleted, DMAUnmapPagesCompleted>;
 
 	int domain;
 	Payload payload;

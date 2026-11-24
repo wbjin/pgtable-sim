@@ -64,12 +64,6 @@ void append_number(std::string& line, std::string_view field, Integer value) {
 	line.append(begin, static_cast<std::size_t>(end - begin));
 }
 
-const char* event_name(const TraceEvent::TableAllocated&) { return "table_alloc"; }
-const char* event_name(const TraceEvent::MappingChanged& mapping) {
-	return mapping.operation == TraceOperation::map ? "mapping_added" : "mapping_removed";
-}
-const char* event_name(const TraceEvent::OperationCompleted&) { return "op_complete"; }
-
 const char* operation_name(TraceOperation operation) {
 	return operation == TraceOperation::map ? "map" : "unmap";
 }
@@ -85,13 +79,15 @@ Trace::Trace(std::ostream& output, Method method, std::size_t page_size, int lev
 	try {
 		batch_.reserve(events_per_batch * bytes_per_event);
 		if (method_ == Method::text) {
-			batch_ = "# pgtable-trace 2";
+			batch_ = "# pgtable-trace 3";
 			append_number(batch_, " ", page_size);
 			append_number(batch_, " ", levels);
 			batch_ += "\n"
 			          "# T table_alloc domain level base_iova\n"
 			          "# C op_complete domain operation mapping_size num_pgtables "
 			          "num_empty_pgtables num_maps num_unmaps\n"
+			          "# DM dma_map_pages_complete domain req_size_bytes iova physical_base mapped_size\n"
+			          "# DU dma_unmap_pages_complete domain dma_address\n"
 			          "# operations M=map U=unmap\n";
 		}
 	} catch (...) {
@@ -140,34 +136,44 @@ void Trace::flush() noexcept {
 }
 
 void Trace::record_jsonl(const TraceEvent& event, std::string& line) {
-	std::visit(
-	  [&](const auto& payload) {
-		  append_number(line, "{\"sequence\":", next_sequence_++);
-		  line += ",\"event\":\"";
-		  line += event_name(payload);
-		  line += '"';
-		  append_number(line, ",\"domain\":", event.domain);
+	const auto append_header = [&](std::string_view name) {
+		append_number(line, "{\"sequence\":", next_sequence_++);
+		line += ",\"event\":\"";
+		line += name;
+		line += '"';
+		append_number(line, ",\"domain\":", event.domain);
+	};
 
-		  if constexpr (requires { payload.level; }) {
-			  append_number(line, ",\"level\":", payload.level);
-			  append_number(line, ",\"iova\":", payload.iova);
-		  }
-		  if constexpr (requires { payload.paddr; }) {
-			  append_number(line, ",\"span_bytes\":", payload.span_bytes);
-			  append_number(line, ",\"paddr\":", payload.paddr);
-		  }
-		  if constexpr (requires { payload.mapping_size; }) {
-			  line += ",\"operation\":\"";
-			  line += operation_name(payload.operation);
-			  line += '"';
-			  append_number(line, ",\"mapping_size\":", payload.mapping_size);
-			  append_number(line, ",\"num_pgtables\":", payload.num_pgtables);
-			  append_number(line, ",\"num_empty_pgtables\":", payload.num_empty_pgtables);
-			  append_number(line, ",\"num_maps\":", payload.num_maps);
-			  append_number(line, ",\"num_unmaps\":", payload.num_unmaps);
-		  }
-	  },
-	  event.payload);
+	if (const auto* table = std::get_if<TraceEvent::TableAllocated>(&event.payload)) {
+		append_header("table_alloc");
+		append_number(line, ",\"level\":", table->level);
+		append_number(line, ",\"iova\":", table->iova);
+	} else if (const auto* mapping = std::get_if<TraceEvent::MappingChanged>(&event.payload)) {
+		append_header(mapping->operation == TraceOperation::map ? "mapping_added" : "mapping_removed");
+		append_number(line, ",\"level\":", mapping->level);
+		append_number(line, ",\"iova\":", mapping->iova);
+		append_number(line, ",\"span_bytes\":", mapping->span_bytes);
+		append_number(line, ",\"paddr\":", mapping->paddr);
+	} else if (const auto* completion = std::get_if<TraceEvent::OperationCompleted>(&event.payload)) {
+		append_header("op_complete");
+		line += ",\"operation\":\"";
+		line += operation_name(completion->operation);
+		line += '"';
+		append_number(line, ",\"mapping_size\":", completion->mapping_size);
+		append_number(line, ",\"num_pgtables\":", completion->num_pgtables);
+		append_number(line, ",\"num_empty_pgtables\":", completion->num_empty_pgtables);
+		append_number(line, ",\"num_maps\":", completion->num_maps);
+		append_number(line, ",\"num_unmaps\":", completion->num_unmaps);
+	} else if (const auto* map = std::get_if<TraceEvent::DMAMapPagesCompleted>(&event.payload)) {
+		append_header("dma_map_pages_complete");
+		append_number(line, ",\"req_size_bytes\":", map->req_size_bytes);
+		append_number(line, ",\"iova\":", map->iova);
+		append_number(line, ",\"physical_base\":", map->physical_base);
+		append_number(line, ",\"mapped_size\":", map->mapped_size);
+	} else if (const auto* unmap = std::get_if<TraceEvent::DMAUnmapPagesCompleted>(&event.payload)) {
+		append_header("dma_unmap_pages_complete");
+		append_number(line, ",\"dma_address\":", unmap->dma_address);
+	}
 	line += "}\n";
 }
 
@@ -177,6 +183,24 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 		append_number(line, " ", event.domain);
 		append_number(line, " ", table->level);
 		append_number(line, " ", table->iova);
+		line.push_back('\n');
+		return;
+	}
+
+	if (const auto* map = std::get_if<TraceEvent::DMAMapPagesCompleted>(&event.payload)) {
+		line += "DM";
+		append_number(line, " ", event.domain);
+		append_number(line, " ", map->req_size_bytes);
+		append_number(line, " ", map->iova);
+		append_number(line, " ", map->physical_base);
+		append_number(line, " ", map->mapped_size);
+		line.push_back('\n');
+		return;
+	}
+	if (const auto* unmap = std::get_if<TraceEvent::DMAUnmapPagesCompleted>(&event.payload)) {
+		line += "DU";
+		append_number(line, " ", event.domain);
+		append_number(line, " ", unmap->dma_address);
 		line.push_back('\n');
 		return;
 	}

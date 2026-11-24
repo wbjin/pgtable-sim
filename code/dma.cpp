@@ -1,5 +1,6 @@
 #include "dma.hpp"
 #include "iommu_api.hpp"
+#include "trace.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -97,6 +98,11 @@ DMA::DMA(std::shared_ptr<MM> mm, std::shared_ptr<IOMMU> iommu, std::size_t granu
 	(void)IOVAAllocator{granule_, start_, end_};
 }
 
+void DMA::record(const TraceEvent& event) const noexcept {
+	if (trace_)
+		trace_->record(event);
+}
+
 int DMA::domain_alloc() {
 	const auto domain = iommu_->domain_alloc();
 	iova_allocators_.try_emplace(domain, granule_, start_, end_);
@@ -146,6 +152,7 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 		return std::unexpected("Could not install DMA mapping");
 	}
 
+	record({domain, TraceEvent::DMAMapPagesCompleted{size_bytes, *iova, physical_base, mapped_size}});
 	return *iova + page_offset;
 }
 
@@ -175,7 +182,12 @@ std::expected<void, std::string> DMA::unmap_pages(int domain, vaddr_t dma_addres
 	if (iommu_->unmap(domain, iova_base, mapped_size) != mapped_size)
 		return std::unexpected("Could not remove the entire DMA mapping");
 
-	return domain_entry->second.release(iova_base);
+	auto released = domain_entry->second.release(iova_base);
+	if (!released)
+		return released;
+
+	record({domain, TraceEvent::DMAUnmapPagesCompleted{dma_address}});
+	return {};
 }
 
 } // namespace pgtable_sim
