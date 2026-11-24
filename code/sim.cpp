@@ -148,9 +148,11 @@ struct DMAUnmapPages {
 	std::size_t size;
 };
 
+struct Flush {};
+
 using Command =
   std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, IOMMUDomainAlloc, IOMMUMap,
-               IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages, DMAUnmapPages>;
+               IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages, DMAUnmapPages, Flush>;
 
 Command parse_command(const std::string& operation, std::istringstream& input,
                       const Bindings& bindings) {
@@ -185,6 +187,8 @@ Command parse_command(const std::string& operation, std::istringstream& input,
 		const auto domain = read_number<int>(input);
 		command =
 		  DMAUnmapPages{domain, read_address(input, bindings, domain), read_number<std::size_t>(input)};
+	} else if (operation == "flush") {
+		command = Flush{};
 	} else {
 		throw std::runtime_error("Unknown operation: " + operation);
 	}
@@ -299,9 +303,10 @@ void execute(ReplayState& state, const DMAUnmapPages& command) {
 	});
 }
 
-void replay(std::istream& input, std::ostream& output, Trace::Method method,
-            std::size_t& line_number) {
-	ReplayState state{output, method, {}, {}, {}, {}, {}};
+void execute(ReplayState& state, const Flush&) { state.trace->flush(); }
+
+void run_commands(ReplayState& state, std::istream& input, std::size_t& line_number,
+                  std::ostream* replies) {
 	std::string line;
 	while (std::getline(input, line)) {
 		++line_number;
@@ -316,16 +321,37 @@ void replay(std::istream& input, std::ostream& output, Trace::Method method,
 		std::visit([&](const auto& parsed) { execute(state, parsed); }, command);
 		if (state.trace->failed())
 			throw std::runtime_error("Could not write trace");
+		if (replies && std::holds_alternative<Flush>(command)) {
+			*replies << "ok\n" << std::flush;
+			if (!*replies)
+				throw std::runtime_error("Could not acknowledge flush");
+		}
 	}
 
 	if (!input.eof())
 		throw std::runtime_error("Could not read workload");
+}
+
+void replay(std::istream& input, std::ostream& output, Trace::Method method,
+            std::size_t& line_number, std::ostream* replies = nullptr) {
+	ReplayState state{output, method, {}, {}, {}, {}, {}};
+	try {
+		run_commands(state, input, line_number, replies);
+	} catch (...) {
+		if (state.trace)
+			state.trace->flush();
+		throw;
+	}
+	if (!state.trace)
+		throw std::runtime_error("Missing iommu configuration");
 	state.trace->flush();
 	if (state.trace->failed())
 		throw std::runtime_error("Could not finish writing trace");
 }
 
-void run_workload(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
+void run_file(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
+	if (fs::exists(output_path) && fs::equivalent(input_path, output_path))
+		throw std::runtime_error("Input and output files must be different");
 	std::ifstream input(input_path);
 	if (!input)
 		throw std::runtime_error("Could not open workload");
@@ -352,19 +378,97 @@ void run_workload(const fs::path& input_path, const fs::path& output_path, Trace
 	}
 }
 
+int run_stdin(const fs::path& output_path, Trace::Method method) {
+	std::ofstream output(output_path, std::ios::trunc);
+	if (!output)
+		throw std::runtime_error("Could not open trace file " + output_path.string());
+	std::size_t line_number = 0;
+	try {
+		replay(std::cin, output, method, line_number, &std::cout);
+	} catch (const std::exception& error) {
+		throw std::runtime_error("Line " + std::to_string(line_number) + ": " + error.what());
+	}
+	output.close();
+	if (!output)
+		throw std::runtime_error("Could not finish writing trace");
+	return 0;
+}
+
+int run_directory(const fs::path& input_directory, const fs::path& output_directory,
+                  Trace::Method method) {
+	if (!fs::is_directory(input_directory))
+		throw std::runtime_error("Input path must be a directory");
+	fs::create_directories(output_directory);
+	if (fs::equivalent(input_directory, output_directory))
+		throw std::runtime_error("Input and output directories must be different");
+
+	std::vector<fs::path> workloads;
+	for (const auto& entry : fs::directory_iterator(input_directory)) {
+		if (entry.is_regular_file())
+			workloads.push_back(entry.path());
+	}
+	std::sort(workloads.begin(), workloads.end());
+
+	bool failed = false;
+	for (const auto& workload : workloads) {
+		auto output_path = output_directory / workload.filename();
+		output_path += method == Trace::Method::text ? ".trace" : ".jsonl";
+		try {
+			run_file(workload, output_path, method);
+		} catch (const std::exception& error) {
+			std::cerr << workload << ": " << error.what() << '\n';
+			failed = true;
+		}
+	}
+	return failed ? 1 : 0;
+}
+
+void print_help(std::ostream& out, std::string_view program) {
+	out << "Usage: " << program << " <input-directory> <output-directory> [--format jsonl|text]\n"
+	    << "       " << program << " --file <input-file> <trace-file> [--format jsonl|text]\n"
+	    << "       " << program << " --stdin <trace-file> [--format jsonl|text]\n"
+	    << "       " << program << " -h | --help\n"
+	    << R"(
+Stdin mode truncates the trace file and reads one command per line until EOF.
+The default trace format is jsonl. Blank lines and comment lines starting with # are skipped.
+
+Commands:
+  iommu <page_size> <levels>                 Required first (4096 or 16384 bytes, 1-4 levels).
+  iommu_domain_alloc
+  iommu_map <domain> <iova> <physical_base> <size_bytes>
+  iommu_unmap <domain> <iova> <size_bytes>
+  mm <page_size> <physical_base> <size_bytes> <max_order>
+  mm_alloc_pages <order> [@name]
+  mm_free_pages <physical_base> <order>
+  dma <granule> <iova_start> <iova_end_inclusive>    Requires mm.
+  dma_domain_alloc
+  dma_map_pages <domain> <page_base> <offset> <size_bytes> <address_limit> [@name]
+  dma_unmap_pages <domain> <dma_address> <size_bytes>
+  flush                                     Write pending trace events; stdin mode replies ok.
+
+Numbers may be decimal or hexadecimal (0x). Bind results with @name.
+Use $name for an allocated physical page or a DMA address in its originating domain.
+)";
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
-	if (argc != 3 && argc != 5) {
-		std::cerr << "Usage: " << argv[0]
-		          << " <input-directory> <output-directory> [--format jsonl|text]\n";
+	if (argc == 2 && (std::string_view(argv[1]) == "-h" || std::string_view(argv[1]) == "--help")) {
+		print_help(std::cout, argv[0]);
+		return 0;
+	}
+	const bool file_mode = argc > 1 && std::string_view(argv[1]) == "--file";
+	const int required   = file_mode ? 4 : 3;
+	if (argc != required && argc != required + 2) {
+		print_help(std::cerr, argv[0]);
 		return 1;
 	}
 
 	Trace::Method method = Trace::Method::jsonl;
-	if (argc == 5) {
-		const std::string_view format = argv[4];
-		if (std::string_view(argv[3]) != "--format" || (format != "jsonl" && format != "text")) {
+	if (argc == required + 2) {
+		const std::string_view format = argv[required + 1];
+		if (std::string_view(argv[required]) != "--format" || (format != "jsonl" && format != "text")) {
 			std::cerr << "Expected --format jsonl or --format text\n";
 			return 1;
 		}
@@ -373,33 +477,13 @@ int main(int argc, char* argv[]) {
 	}
 
 	try {
-		const fs::path input_directory  = argv[1];
-		const fs::path output_directory = argv[2];
-		if (!fs::is_directory(input_directory))
-			throw std::runtime_error("Input path must be a directory");
-		fs::create_directories(output_directory);
-		if (fs::equivalent(input_directory, output_directory))
-			throw std::runtime_error("Input and output directories must be different");
-
-		std::vector<fs::path> workloads;
-		for (const auto& entry : fs::directory_iterator(input_directory)) {
-			if (entry.is_regular_file())
-				workloads.push_back(entry.path());
+		if (file_mode) {
+			run_file(argv[2], argv[3], method);
+			return 0;
 		}
-		std::sort(workloads.begin(), workloads.end());
-
-		bool failed = false;
-		for (const auto& workload : workloads) {
-			auto output_path = output_directory / workload.filename();
-			output_path += method == Trace::Method::text ? ".trace" : ".jsonl";
-			try {
-				run_workload(workload, output_path, method);
-			} catch (const std::exception& error) {
-				std::cerr << workload << ": " << error.what() << '\n';
-				failed = true;
-			}
-		}
-		return failed ? 1 : 0;
+		if (std::string_view(argv[1]) == "--stdin")
+			return run_stdin(argv[2], method);
+		return run_directory(argv[1], argv[2], method);
 	} catch (const std::exception& error) {
 		std::cerr << error.what() << '\n';
 		return 1;
