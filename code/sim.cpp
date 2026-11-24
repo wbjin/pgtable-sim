@@ -10,9 +10,12 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <variant>
 #include <vector>
 
+#include "dma.hpp"
 #include "iommu_api.hpp"
+#include "mm.hpp"
 #include "trace.hpp"
 
 using namespace pgtable_sim;
@@ -40,64 +43,225 @@ template <typename Integer> Integer read_number(std::istringstream& command) {
 	return value;
 }
 
+struct IOMMUConfig {
+	std::size_t page_size;
+	int levels;
+};
+
+struct MMConfig {
+	std::size_t page_size;
+	paddr_t base;
+	std::size_t size;
+	std::uint32_t max_order;
+};
+
+struct MMAllocPages {
+	std::uint32_t order;
+};
+
+struct MMFreePages {
+	paddr_t base;
+	std::uint32_t order;
+};
+
+struct IOMMUDomainAlloc {};
+
+struct IOMMUMap {
+	int domain;
+	vaddr_t iova;
+	paddr_t paddr;
+	std::size_t size;
+};
+
+struct IOMMUUnmap {
+	int domain;
+	vaddr_t iova;
+	std::size_t size;
+};
+
+struct DMAConfig {
+	std::size_t granule;
+	vaddr_t start;
+	vaddr_t end;
+};
+
+struct DMADomainAlloc {};
+
+struct DMAMapPages {
+	int domain;
+	paddr_t page_base;
+	std::size_t offset;
+	std::size_t size;
+	vaddr_t address_limit;
+};
+
+struct DMAUnmapPages {
+	int domain;
+	vaddr_t dma_address;
+	std::size_t size;
+};
+
+using Command =
+  std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, IOMMUDomainAlloc, IOMMUMap,
+               IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages, DMAUnmapPages>;
+
+Command parse_command(const std::string& operation, std::istringstream& input) {
+	Command command;
+	if (operation == "iommu") {
+		command = IOMMUConfig{read_number<std::size_t>(input), read_number<int>(input)};
+	} else if (operation == "mm") {
+		command = MMConfig{read_number<std::size_t>(input), read_number<paddr_t>(input),
+		                   read_number<std::size_t>(input), read_number<std::uint32_t>(input)};
+	} else if (operation == "mm_alloc_pages") {
+		command = MMAllocPages{read_number<std::uint32_t>(input)};
+	} else if (operation == "mm_free_pages") {
+		command = MMFreePages{read_number<paddr_t>(input), read_number<std::uint32_t>(input)};
+	} else if (operation == "iommu_domain_alloc") {
+		command = IOMMUDomainAlloc{};
+	} else if (operation == "iommu_map") {
+		command = IOMMUMap{read_number<int>(input), read_number<vaddr_t>(input),
+		                   read_number<paddr_t>(input), read_number<std::size_t>(input)};
+	} else if (operation == "iommu_unmap") {
+		command = IOMMUUnmap{read_number<int>(input), read_number<vaddr_t>(input),
+		                     read_number<std::size_t>(input)};
+	} else if (operation == "dma") {
+		command = DMAConfig{read_number<std::size_t>(input), read_number<vaddr_t>(input),
+		                    read_number<vaddr_t>(input)};
+	} else if (operation == "dma_domain_alloc") {
+		command = DMADomainAlloc{};
+	} else if (operation == "dma_map_pages") {
+		command = DMAMapPages{read_number<int>(input), read_number<paddr_t>(input),
+		                      read_number<std::size_t>(input), read_number<std::size_t>(input),
+		                      read_number<vaddr_t>(input)};
+	} else if (operation == "dma_unmap_pages") {
+		command = DMAUnmapPages{read_number<int>(input), read_number<vaddr_t>(input),
+		                        read_number<std::size_t>(input)};
+	} else {
+		throw std::runtime_error("Unknown operation: " + operation);
+	}
+
+	std::string extra;
+	if (input >> extra)
+		throw std::runtime_error("Unexpected argument: " + extra);
+	return command;
+}
+
+struct ReplayState {
+	std::ostream& output;
+	Trace::Method method;
+	std::shared_ptr<Trace> trace;
+	std::shared_ptr<MM> mm;
+	std::shared_ptr<IOMMU> iommu;
+	std::optional<DMA> dma;
+};
+
+void execute(ReplayState& state, const IOMMUConfig& command) {
+	if (state.iommu)
+		throw std::runtime_error("IOMMU is already configured");
+	if (command.page_size != static_cast<std::size_t>(PG_SIZES::SIZE_4_KIB) &&
+	    command.page_size != static_cast<std::size_t>(PG_SIZES::SIZE_16_KIB))
+		throw std::runtime_error("Page size must be 4096 or 16384");
+	if (command.levels < 1 || command.levels > 4)
+		throw std::runtime_error("Depth must be between 1 and 4");
+
+	state.trace =
+	  std::make_shared<Trace>(state.output, state.method, command.page_size, command.levels);
+	state.iommu =
+	  std::make_shared<IOMMU>(static_cast<PG_SIZES>(command.page_size), command.levels, state.trace);
+}
+
+void execute(ReplayState& state, const MMConfig& command) {
+	if (state.mm)
+		throw std::runtime_error("MM is already configured");
+	state.mm = std::make_shared<MM>(static_cast<PG_SIZES>(command.page_size), command.base,
+	                                command.size, command.max_order);
+}
+
+void execute(ReplayState& state, const MMAllocPages& command) {
+	if (!state.mm)
+		throw std::runtime_error("Expected mm configuration before mm_alloc_pages");
+	const auto allocation = state.mm->alloc_pages(command.order);
+	if (!allocation)
+		throw std::runtime_error("MM allocation failed: " + allocation.error());
+}
+
+void execute(ReplayState& state, const MMFreePages& command) {
+	if (!state.mm)
+		throw std::runtime_error("Expected mm configuration before mm_free_pages");
+	const auto released = state.mm->__free_pages(command.base, command.order);
+	if (!released)
+		throw std::runtime_error("MM free failed: " + released.error());
+}
+
+void execute(ReplayState& state, const IOMMUDomainAlloc&) { state.iommu->domain_alloc(); }
+
+void execute(ReplayState& state, const IOMMUMap& command) {
+	const auto result = state.iommu->map(command.domain, command.iova, command.paddr, command.size);
+	if (result != IOMMU::MAP_RESULT::SUCCESS)
+		throw std::runtime_error("IOMMU map failed");
+}
+
+void execute(ReplayState& state, const IOMMUUnmap& command) {
+	const auto unmapped = state.iommu->unmap(command.domain, command.iova, command.size);
+	if (unmapped != command.size)
+		throw std::runtime_error("IOMMU unmap incomplete: requested " + std::to_string(command.size) +
+		                         " bytes, unmapped " + std::to_string(unmapped));
+}
+
+void execute(ReplayState& state, const DMAConfig& command) {
+	if (state.dma)
+		throw std::runtime_error("DMA is already configured");
+	if (!state.mm)
+		throw std::runtime_error("Expected mm configuration before dma");
+	state.dma.emplace(state.mm, state.iommu, command.granule, command.start, command.end,
+	                  state.trace);
+}
+
+DMA& require_dma(ReplayState& state) {
+	if (!state.dma)
+		throw std::runtime_error("Expected dma configuration before DMA operations");
+	return *state.dma;
+}
+
+void execute(ReplayState& state, const DMADomainAlloc&) { require_dma(state).domain_alloc(); }
+
+void execute(ReplayState& state, const DMAMapPages& command) {
+	const auto mapped = require_dma(state).map_pages(
+	  command.domain, command.page_base, command.offset, command.size, command.address_limit);
+	if (!mapped)
+		throw std::runtime_error("DMA map failed: " + mapped.error());
+}
+
+void execute(ReplayState& state, const DMAUnmapPages& command) {
+	const auto unmapped =
+	  require_dma(state).unmap_pages(command.domain, command.dma_address, command.size);
+	if (!unmapped)
+		throw std::runtime_error("DMA unmap failed: " + unmapped.error());
+}
+
 void replay(std::istream& input, std::ostream& output, Trace::Method method,
             std::size_t& line_number) {
-	std::shared_ptr<Trace> trace;
-	std::optional<IOMMU> iommu;
+	ReplayState state{output, method, {}, {}, {}, {}};
 	std::string line;
 	while (std::getline(input, line)) {
 		++line_number;
-		const auto comment = line.find('#');
-		if (comment != std::string::npos)
-			line.erase(comment);
-
-		std::istringstream command(line);
+		std::istringstream arguments(line);
 		std::string operation;
-		if (!(command >> operation))
+		if (!(arguments >> operation) || operation.front() == '#')
 			continue;
+		if (!state.iommu && operation != "iommu")
+			throw std::runtime_error("Expected iommu <page_size> <levels> first");
 
-		if (!iommu) {
-			if (operation != "iommu")
-				throw std::runtime_error("Expected iommu <page_size> <levels> first");
-			const auto page_size = read_number<std::size_t>(command);
-			const auto levels    = read_number<int>(command);
-			if (page_size != static_cast<std::size_t>(PG_SIZES::SIZE_4_KIB) &&
-			    page_size != static_cast<std::size_t>(PG_SIZES::SIZE_16_KIB))
-				throw std::runtime_error("Page size must be 4096 or 16384");
-			if (levels < 1 || levels > 4)
-				throw std::runtime_error("Depth must be between 1 and 4");
-			trace = std::make_shared<Trace>(output, method, page_size, levels);
-			iommu.emplace(static_cast<PG_SIZES>(page_size), levels, trace);
-		} else if (operation == "iommu_domain_alloc") {
-			iommu->domain_alloc();
-		} else if (operation == "iommu_map") {
-			const auto domain = read_number<int>(command);
-			const auto iova   = read_number<vaddr_t>(command);
-			const auto paddr  = read_number<paddr_t>(command);
-			const auto size   = read_number<std::size_t>(command);
-			iommu->map(domain, iova, paddr, size);
-		} else if (operation == "iommu_unmap") {
-			const auto domain = read_number<int>(command);
-			const auto iova   = read_number<vaddr_t>(command);
-			const auto size   = read_number<std::size_t>(command);
-			iommu->unmap(domain, iova, size);
-		} else {
-			throw std::runtime_error("Unknown operation: " + operation);
-		}
-
-		std::string extra;
-		if (command >> extra)
-			throw std::runtime_error("Unexpected argument: " + extra);
-		if (trace->failed())
+		const auto command = parse_command(operation, arguments);
+		std::visit([&](const auto& parsed) { execute(state, parsed); }, command);
+		if (state.trace->failed())
 			throw std::runtime_error("Could not write trace");
 	}
 
 	if (!input.eof())
 		throw std::runtime_error("Could not read workload");
-	if (!iommu)
-		throw std::runtime_error("Missing iommu configuration");
-	trace->flush();
-	if (trace->failed())
+	state.trace->flush();
+	if (state.trace->failed())
 		throw std::runtime_error("Could not finish writing trace");
 }
 

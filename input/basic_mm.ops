@@ -1,0 +1,18 @@
+# Configure IOMMU geometry and 64 KiB of physical memory with 4 KiB pages.
+iommu 4096 3
+mm 4096 0x80000000 65536 4
+iommu_domain_alloc
+
+# Deterministic allocations return 0x80000000 and 0x80004000.
+mm_alloc_pages 0
+mm_alloc_pages 2
+
+# Map the first allocation for device access, then unmap before freeing it.
+iommu_map 0 0x1000 0x80000000 4096
+iommu_unmap 0 0x1000 4096
+mm_free_pages 0x80000000 0
+mm_free_pages 0x80004000 2
+
+# The freed buddies merge back into the original order-4 block.
+mm_alloc_pages 4
+mm_free_pages 0x80000000 4

@@ -22,7 +22,6 @@ build_local/*
 
 *.DS_Store
 
-test-output
-test-input
+test-*
 
 *.out
