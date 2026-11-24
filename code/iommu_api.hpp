@@ -7,6 +7,7 @@
 #include <expected>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <variant>
 #include <vector>
@@ -81,6 +82,7 @@ public:
 	std::size_t unmap(int domain, vaddr_t iova, std::size_t size);
 
 	Stats get_stats(int domain) const;
+	std::expected<void, std::string> record_stats(int domain) const;
 
 private:
 	void record(const TraceEvent& event) const noexcept;

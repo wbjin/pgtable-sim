@@ -1,5 +1,7 @@
 #pragma once
 
+#include "iommu_api.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
@@ -45,7 +47,7 @@ struct TraceEvent {
 	};
 
 	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted,
-	                             DMAMapPagesCompleted, DMAUnmapPagesCompleted>;
+	                             DMAMapPagesCompleted, DMAUnmapPagesCompleted, IOMMU::Stats>;
 
 	int domain;
 	Payload payload;
@@ -59,7 +61,7 @@ public:
 	explicit Trace(std::ostream& output) noexcept;
 	Trace(std::ostream& output, Method method, std::size_t page_size, int levels) noexcept;
 
-	void record(TraceEvent event) noexcept;
+	void record(const TraceEvent& event) noexcept;
 	void flush() noexcept;
 	bool failed() const noexcept { return failed_; }
 

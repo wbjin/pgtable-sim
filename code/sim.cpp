@@ -150,9 +150,13 @@ struct DMAUnmapPages {
 
 struct Flush {};
 
-using Command =
-  std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, IOMMUDomainAlloc, IOMMUMap,
-               IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages, DMAUnmapPages, Flush>;
+struct StatsCommand {
+	int domain;
+};
+
+using Command = std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, IOMMUDomainAlloc,
+                             IOMMUMap, IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages,
+                             DMAUnmapPages, Flush, StatsCommand>;
 
 Command parse_command(const std::string& operation, std::istringstream& input,
                       const Bindings& bindings) {
@@ -187,6 +191,8 @@ Command parse_command(const std::string& operation, std::istringstream& input,
 		const auto domain = read_number<int>(input);
 		command =
 		  DMAUnmapPages{domain, read_address(input, bindings, domain), read_number<std::size_t>(input)};
+	} else if (operation == "stats") {
+		command = StatsCommand{read_number<int>(input)};
 	} else if (operation == "flush") {
 		command = Flush{};
 	} else {
@@ -301,6 +307,12 @@ void execute(ReplayState& state, const DMAUnmapPages& command) {
 	std::erase_if(state.bindings, [&](const auto& entry) {
 		return entry.second == Binding{command.dma_address, command.domain};
 	});
+}
+
+void execute(ReplayState& state, const StatsCommand& command) {
+	const auto result = state.iommu->record_stats(command.domain);
+	if (!result)
+		throw std::runtime_error(result.error());
 }
 
 void execute(ReplayState& state, const Flush&) { state.trace->flush(); }
@@ -444,6 +456,7 @@ Commands:
   dma_domain_alloc
   dma_map_pages <domain> <page_base> <offset> <size_bytes> <address_limit> [@name]
   dma_unmap_pages <domain> <dma_address> <size_bytes>
+  stats <domain>                            Trace current counters for the specified domain.
   flush                                     Write pending trace events; stdin mode replies ok.
 
 Numbers may be decimal or hexadecimal (0x). Bind results with @name.

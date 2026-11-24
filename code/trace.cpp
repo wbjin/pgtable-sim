@@ -79,7 +79,7 @@ Trace::Trace(std::ostream& output, Method method, std::size_t page_size, int lev
 	try {
 		batch_.reserve(events_per_batch * bytes_per_event);
 		if (method_ == Method::text) {
-			batch_ = "# pgtable-trace 3";
+			batch_ = "# pgtable-trace 4";
 			append_number(batch_, " ", page_size);
 			append_number(batch_, " ", levels);
 			batch_ += "\n"
@@ -88,6 +88,8 @@ Trace::Trace(std::ostream& output, Method method, std::size_t page_size, int lev
 			          "num_empty_pgtables num_maps num_unmaps\n"
 			          "# DM dma_map_pages_complete domain req_size_bytes iova physical_base mapped_size\n"
 			          "# DU dma_unmap_pages_complete domain dma_address\n"
+			          "# S iommu_stats domain mapping_size num_maps num_unmaps "
+			          "(num_pgtables num_empty_pgtables for each level from root to leaf)\n"
 			          "# operations M=map U=unmap\n";
 		}
 	} catch (...) {
@@ -95,7 +97,7 @@ Trace::Trace(std::ostream& output, Method method, std::size_t page_size, int lev
 	}
 }
 
-void Trace::record(TraceEvent event) noexcept {
+void Trace::record(const TraceEvent& event) noexcept {
 	if (failed_)
 		return;
 	if (method_ == Method::text && std::holds_alternative<TraceEvent::MappingChanged>(event.payload))
@@ -173,6 +175,21 @@ void Trace::record_jsonl(const TraceEvent& event, std::string& line) {
 	} else if (const auto* unmap = std::get_if<TraceEvent::DMAUnmapPagesCompleted>(&event.payload)) {
 		append_header("dma_unmap_pages_complete");
 		append_number(line, ",\"dma_address\":", unmap->dma_address);
+	} else if (const auto* stats = std::get_if<IOMMU::Stats>(&event.payload)) {
+		append_header("iommu_stats");
+		append_number(line, ",\"mapping_size\":", stats->mapping_size);
+		append_number(line, ",\"num_maps\":", stats->num_maps);
+		append_number(line, ",\"num_unmaps\":", stats->num_unmaps);
+		line += ",\"per_level\":[";
+		for (std::size_t level = 0; level < stats->per_level.size(); ++level) {
+			if (level != 0)
+				line.push_back(',');
+			const auto& counts = stats->per_level[level];
+			append_number(line, "{\"num_pgtables\":", counts.num_pgtables);
+			append_number(line, ",\"num_empty_pgtables\":", counts.num_empty_pgtables);
+			line.push_back('}');
+		}
+		line.push_back(']');
 	}
 	line += "}\n";
 }
@@ -201,6 +218,20 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 		line += "DU";
 		append_number(line, " ", event.domain);
 		append_number(line, " ", unmap->dma_address);
+		line.push_back('\n');
+		return;
+	}
+
+	if (const auto* stats = std::get_if<IOMMU::Stats>(&event.payload)) {
+		line.push_back('S');
+		append_number(line, " ", event.domain);
+		append_number(line, " ", stats->mapping_size);
+		append_number(line, " ", stats->num_maps);
+		append_number(line, " ", stats->num_unmaps);
+		for (const auto& level : stats->per_level) {
+			append_number(line, " ", level.num_pgtables);
+			append_number(line, " ", level.num_empty_pgtables);
+		}
 		line.push_back('\n');
 		return;
 	}

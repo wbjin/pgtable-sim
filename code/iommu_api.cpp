@@ -162,6 +162,17 @@ int IOMMU::domain_alloc() {
 
 IOMMU::Stats IOMMU::get_stats(int domain) const { return domains_.at(domain).stats; }
 
+std::expected<void, std::string> IOMMU::record_stats(int domain) const {
+	const auto it = domains_.find(domain);
+	if (it == domains_.end())
+		return std::unexpected("Unknown IOMMU domain: " + std::to_string(domain));
+	if (!trace_)
+		return {};
+
+	record({domain, it->second.stats});
+	return {};
+}
+
 std::ostream& operator<<(std::ostream& out, const IOMMU::Stats& stats) {
 	out << "Stats{num_maps=" << stats.num_maps << ", num_unmaps=" << stats.num_unmaps
 	    << ", mapped_bytes=" << stats.mapping_size << ", per_level=[";
