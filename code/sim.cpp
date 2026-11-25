@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -11,6 +13,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -19,15 +22,29 @@
 #include "mm.hpp"
 #include "trace.hpp"
 
+#define TRY_ASSIGN(target, expression)                                                             \
+	do {                                                                                             \
+		auto try_assign_result = (expression);                                                         \
+		if (!try_assign_result)                                                                        \
+			return std::unexpected(std::move(try_assign_result.error()));                                \
+		(target) = std::move(*try_assign_result);                                                      \
+	} while (false)
+
 using namespace pgtable_sim;
 namespace fs = std::filesystem;
 
 namespace {
 
-template <typename Integer> Integer read_number(std::istringstream& command) {
+[[noreturn]] void exit_gracefully(std::string_view error) {
+	std::cerr << error << std::endl;
+	std::exit(1);
+}
+
+template <typename Integer>
+std::expected<Integer, std::string> read_number(std::istringstream& command) {
 	std::string token;
 	if (!(command >> token))
-		throw std::runtime_error("Missing numeric argument");
+		return std::unexpected("Missing numeric argument");
 
 	std::string_view digits = token;
 	int base                = 10;
@@ -40,7 +57,7 @@ template <typename Integer> Integer read_number(std::istringstream& command) {
 	const auto end           = digits.data() + digits.size();
 	const auto [last, error] = std::from_chars(digits.data(), end, value, base);
 	if (error != std::errc{} || last != end)
-		throw std::runtime_error("Invalid numeric argument: " + token);
+		return std::unexpected("Invalid numeric argument: " + token);
 	return value;
 }
 
@@ -53,38 +70,42 @@ struct Binding {
 
 using Bindings = std::unordered_map<std::string, Binding>;
 
-std::string read_name(std::istringstream& input, char prefix) {
+std::expected<std::string, std::string> read_name(std::istringstream& input, char prefix) {
 	std::string name;
 	input >> name;
 	constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
 	if (name.size() < 2 || name.front() != prefix || letters.find(name[1]) == letters.npos ||
 	    name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789",
 	                           2) != name.npos)
-		throw std::runtime_error("Invalid result name: " + name);
+		return std::unexpected("Invalid result name: " + name);
 	return name.substr(1);
 }
 
-std::optional<std::string> read_result_name(std::istringstream& input, const Bindings& bindings) {
+std::expected<std::optional<std::string>, std::string> read_result_name(std::istringstream& input,
+                                                                        const Bindings& bindings) {
 	input >> std::ws;
 	if (input.eof())
 		return std::nullopt;
-	auto name = read_name(input, '@');
+	std::string name;
+	TRY_ASSIGN(name, read_name(input, '@'));
 	if (bindings.contains(name))
-		throw std::runtime_error("Result already bound: " + name);
+		return std::unexpected("Result already bound: " + name);
 	return name;
 }
 
-std::uint64_t read_address(std::istringstream& input, const Bindings& bindings,
-                           std::optional<int> domain = std::nullopt) {
+std::expected<std::uint64_t, std::string> read_address(std::istringstream& input,
+                                                       const Bindings& bindings,
+                                                       std::optional<int> domain = std::nullopt) {
 	input >> std::ws;
 	if (input.peek() != '$')
 		return read_number<std::uint64_t>(input);
-	const auto name = read_name(input, '$');
-	const auto it   = bindings.find(name);
+	std::string name;
+	TRY_ASSIGN(name, read_name(input, '$'));
+	const auto it = bindings.find(name);
 	if (it == bindings.end())
-		throw std::runtime_error("Unknown result: " + name);
+		return std::unexpected("Unknown result: " + name);
 	if (it->second.domain != domain)
-		throw std::runtime_error("Wrong address type or DMA domain for " + name);
+		return std::unexpected("Wrong address type or DMA domain for " + name);
 	return it->second.address;
 }
 
@@ -158,50 +179,72 @@ using Command = std::variant<IOMMUConfig, MMConfig, MMAllocPages, MMFreePages, I
                              IOMMUMap, IOMMUUnmap, DMAConfig, DMADomainAlloc, DMAMapPages,
                              DMAUnmapPages, Flush, StatsCommand>;
 
-Command parse_command(const std::string& operation, std::istringstream& input,
-                      const Bindings& bindings) {
+std::expected<Command, std::string>
+parse_command(const std::string& operation, std::istringstream& input, const Bindings& bindings) {
 	Command command;
 	if (operation == "iommu") {
-		command = IOMMUConfig{read_number<std::size_t>(input), read_number<int>(input)};
+		auto& args = command.emplace<IOMMUConfig>();
+		TRY_ASSIGN(args.page_size, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.levels, read_number<int>(input));
 	} else if (operation == "mm") {
-		command = MMConfig{read_number<std::size_t>(input), read_number<paddr_t>(input),
-		                   read_number<std::size_t>(input), read_number<std::uint32_t>(input)};
+		auto& args = command.emplace<MMConfig>();
+		TRY_ASSIGN(args.page_size, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.base, read_number<paddr_t>(input));
+		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.max_order, read_number<std::uint32_t>(input));
 	} else if (operation == "mm_alloc_pages") {
-		command = MMAllocPages{read_number<std::uint32_t>(input), read_result_name(input, bindings)};
+		auto& args = command.emplace<MMAllocPages>();
+		TRY_ASSIGN(args.order, read_number<std::uint32_t>(input));
+		TRY_ASSIGN(args.result, read_result_name(input, bindings));
 	} else if (operation == "mm_free_pages") {
-		command = MMFreePages{read_address(input, bindings), read_number<std::uint32_t>(input)};
+		auto& args = command.emplace<MMFreePages>();
+		TRY_ASSIGN(args.base, read_address(input, bindings));
+		TRY_ASSIGN(args.order, read_number<std::uint32_t>(input));
 	} else if (operation == "iommu_domain_alloc") {
-		command = IOMMUDomainAlloc{};
+		command.emplace<IOMMUDomainAlloc>();
 	} else if (operation == "iommu_map") {
-		command = IOMMUMap{read_number<int>(input), read_number<vaddr_t>(input),
-		                   read_address(input, bindings), read_number<std::size_t>(input)};
+		auto& args = command.emplace<IOMMUMap>();
+		TRY_ASSIGN(args.domain, read_number<int>(input));
+		TRY_ASSIGN(args.iova, read_number<vaddr_t>(input));
+		TRY_ASSIGN(args.paddr, read_address(input, bindings));
+		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
 	} else if (operation == "iommu_unmap") {
-		command = IOMMUUnmap{read_number<int>(input), read_number<vaddr_t>(input),
-		                     read_number<std::size_t>(input)};
+		auto& args = command.emplace<IOMMUUnmap>();
+		TRY_ASSIGN(args.domain, read_number<int>(input));
+		TRY_ASSIGN(args.iova, read_number<vaddr_t>(input));
+		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
 	} else if (operation == "dma") {
-		command = DMAConfig{read_number<std::size_t>(input), read_number<vaddr_t>(input),
-		                    read_number<vaddr_t>(input)};
+		auto& args = command.emplace<DMAConfig>();
+		TRY_ASSIGN(args.granule, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.start, read_number<vaddr_t>(input));
+		TRY_ASSIGN(args.end, read_number<vaddr_t>(input));
 	} else if (operation == "dma_domain_alloc") {
-		command = DMADomainAlloc{};
+		command.emplace<DMADomainAlloc>();
 	} else if (operation == "dma_map_pages") {
-		command = DMAMapPages{read_number<int>(input),         read_address(input, bindings),
-		                      read_number<std::size_t>(input), read_number<std::size_t>(input),
-		                      read_number<vaddr_t>(input),     read_result_name(input, bindings)};
+		auto& args = command.emplace<DMAMapPages>();
+		TRY_ASSIGN(args.domain, read_number<int>(input));
+		TRY_ASSIGN(args.page_base, read_address(input, bindings));
+		TRY_ASSIGN(args.offset, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
+		TRY_ASSIGN(args.address_limit, read_number<vaddr_t>(input));
+		TRY_ASSIGN(args.result, read_result_name(input, bindings));
 	} else if (operation == "dma_unmap_pages") {
-		const auto domain = read_number<int>(input);
-		command =
-		  DMAUnmapPages{domain, read_address(input, bindings, domain), read_number<std::size_t>(input)};
+		auto& args = command.emplace<DMAUnmapPages>();
+		TRY_ASSIGN(args.domain, read_number<int>(input));
+		TRY_ASSIGN(args.dma_address, read_address(input, bindings, args.domain));
+		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
 	} else if (operation == "stats") {
-		command = StatsCommand{read_number<int>(input)};
+		auto& args = command.emplace<StatsCommand>();
+		TRY_ASSIGN(args.domain, read_number<int>(input));
 	} else if (operation == "flush") {
-		command = Flush{};
+		command.emplace<Flush>();
 	} else {
-		throw std::runtime_error("Unknown operation: " + operation);
+		return std::unexpected("Unknown operation: " + operation);
 	}
 
 	std::string extra;
 	if (input >> extra)
-		throw std::runtime_error("Unexpected argument: " + extra);
+		return std::unexpected("Unexpected argument: " + extra);
 	return command;
 }
 
@@ -215,109 +258,141 @@ struct ReplayState {
 	Bindings bindings;
 };
 
-void execute(ReplayState& state, const IOMMUConfig& command) {
+std::expected<void, std::string> execute(ReplayState& state, const IOMMUConfig& command) {
 	if (state.iommu)
-		throw std::runtime_error("IOMMU is already configured");
-	if (command.page_size != static_cast<std::size_t>(PG_SIZES::SIZE_4_KIB) &&
-	    command.page_size != static_cast<std::size_t>(PG_SIZES::SIZE_16_KIB))
-		throw std::runtime_error("Page size must be 4096 or 16384");
-	if (command.levels < 1 || command.levels > 4)
-		throw std::runtime_error("Depth must be between 1 and 4");
+		return std::unexpected("IOMMU is already configured");
 
-	state.trace =
+	auto trace =
 	  std::make_shared<Trace>(state.output, state.method, command.page_size, command.levels);
-	state.iommu =
-	  std::make_shared<IOMMU>(static_cast<PG_SIZES>(command.page_size), command.levels, state.trace);
+	try {
+		state.iommu =
+		  std::make_shared<IOMMU>(static_cast<PG_SIZES>(command.page_size), command.levels, trace);
+	} catch (const std::invalid_argument& error) {
+		return std::unexpected(error.what());
+	}
+	state.trace = std::move(trace);
+	return {};
 }
 
-void execute(ReplayState& state, const MMConfig& command) {
+std::expected<void, std::string> execute(ReplayState& state, const MMConfig& command) {
 	if (state.mm)
-		throw std::runtime_error("MM is already configured");
-	state.mm = std::make_shared<MM>(static_cast<PG_SIZES>(command.page_size), command.base,
-	                                command.size, command.max_order);
+		return std::unexpected("MM is already configured");
+	try {
+		state.mm = std::make_shared<MM>(static_cast<PG_SIZES>(command.page_size), command.base,
+		                                command.size, command.max_order);
+	} catch (const std::invalid_argument& error) {
+		return std::unexpected(error.what());
+	} catch (const std::out_of_range& error) {
+		return std::unexpected(error.what());
+	}
+	return {};
 }
 
-void execute(ReplayState& state, const MMAllocPages& command) {
+std::expected<void, std::string> execute(ReplayState& state, const MMAllocPages& command) {
 	if (!state.mm)
-		throw std::runtime_error("Expected mm configuration before mm_alloc_pages");
+		return std::unexpected("Expected mm configuration before mm_alloc_pages");
 	const auto allocation = state.mm->alloc_pages(command.order);
 	if (!allocation)
-		throw std::runtime_error("MM allocation failed: " + allocation.error());
+		return std::unexpected("MM allocation failed: " + allocation.error());
 	if (command.result)
 		state.bindings.emplace(*command.result, Binding{*allocation, std::nullopt});
+	return {};
 }
 
-void execute(ReplayState& state, const MMFreePages& command) {
+std::expected<void, std::string> execute(ReplayState& state, const MMFreePages& command) {
 	if (!state.mm)
-		throw std::runtime_error("Expected mm configuration before mm_free_pages");
+		return std::unexpected("Expected mm configuration before mm_free_pages");
 	const auto released = state.mm->__free_pages(command.base, command.order);
 	if (!released)
-		throw std::runtime_error("MM free failed: " + released.error());
+		return std::unexpected("MM free failed: " + released.error());
 	std::erase_if(state.bindings, [&](const auto& entry) {
 		return entry.second == Binding{command.base, std::nullopt};
 	});
+	return {};
 }
 
-void execute(ReplayState& state, const IOMMUDomainAlloc&) { state.iommu->domain_alloc(); }
+std::expected<void, std::string> execute(ReplayState& state, const IOMMUDomainAlloc&) {
+	const auto domain = state.iommu->domain_alloc();
+	if (!domain)
+		return std::unexpected(domain.error());
+	return {};
+}
 
-void execute(ReplayState& state, const IOMMUMap& command) {
+std::expected<void, std::string> execute(ReplayState& state, const IOMMUMap& command) {
 	const auto result = state.iommu->map(command.domain, command.iova, command.paddr, command.size);
 	if (result != IOMMU::MAP_RESULT::SUCCESS)
-		throw std::runtime_error("IOMMU map failed");
+		return std::unexpected("IOMMU map failed");
+	return {};
 }
 
-void execute(ReplayState& state, const IOMMUUnmap& command) {
+std::expected<void, std::string> execute(ReplayState& state, const IOMMUUnmap& command) {
 	const auto unmapped = state.iommu->unmap(command.domain, command.iova, command.size);
 	if (unmapped != command.size)
-		throw std::runtime_error("IOMMU unmap incomplete: requested " + std::to_string(command.size) +
+		return std::unexpected("IOMMU unmap incomplete: requested " + std::to_string(command.size) +
 		                         " bytes, unmapped " + std::to_string(unmapped));
+	return {};
 }
 
-void execute(ReplayState& state, const DMAConfig& command) {
+std::expected<void, std::string> execute(ReplayState& state, const DMAConfig& command) {
 	if (state.dma)
-		throw std::runtime_error("DMA is already configured");
+		return std::unexpected("DMA is already configured");
 	if (!state.mm)
-		throw std::runtime_error("Expected mm configuration before dma");
-	state.dma.emplace(state.mm, state.iommu, command.granule, command.start, command.end,
-	                  state.trace);
+		return std::unexpected("Expected mm configuration before dma");
+	try {
+		state.dma.emplace(state.mm, state.iommu, command.granule, command.start, command.end,
+		                  state.trace);
+	} catch (const std::invalid_argument& error) {
+		return std::unexpected(error.what());
+	}
+	return {};
 }
 
-DMA& require_dma(ReplayState& state) {
+std::expected<void, std::string> execute(ReplayState& state, const DMADomainAlloc&) {
 	if (!state.dma)
-		throw std::runtime_error("Expected dma configuration before DMA operations");
-	return *state.dma;
+		return std::unexpected("Expected dma configuration before DMA operations");
+	const auto domain = state.dma->domain_alloc();
+	if (!domain)
+		return std::unexpected(domain.error());
+	return {};
 }
 
-void execute(ReplayState& state, const DMADomainAlloc&) { require_dma(state).domain_alloc(); }
-
-void execute(ReplayState& state, const DMAMapPages& command) {
-	const auto mapped = require_dma(state).map_pages(
+std::expected<void, std::string> execute(ReplayState& state, const DMAMapPages& command) {
+	if (!state.dma)
+		return std::unexpected("Expected dma configuration before DMA operations");
+	const auto mapped = state.dma->map_pages(
 	  command.domain, command.page_base, command.offset, command.size, command.address_limit);
 	if (!mapped)
-		throw std::runtime_error("DMA map failed: " + mapped.error());
+		return std::unexpected("DMA map failed: " + mapped.error());
 	if (command.result)
 		state.bindings.emplace(*command.result, Binding{*mapped, command.domain});
+	return {};
 }
 
-void execute(ReplayState& state, const DMAUnmapPages& command) {
+std::expected<void, std::string> execute(ReplayState& state, const DMAUnmapPages& command) {
+	if (!state.dma)
+		return std::unexpected("Expected dma configuration before DMA operations");
 	const auto unmapped =
-	  require_dma(state).unmap_pages(command.domain, command.dma_address, command.size);
+	  state.dma->unmap_pages(command.domain, command.dma_address, command.size);
 	if (!unmapped)
-		throw std::runtime_error("DMA unmap failed: " + unmapped.error());
+		return std::unexpected("DMA unmap failed: " + unmapped.error());
 	std::erase_if(state.bindings, [&](const auto& entry) {
 		return entry.second == Binding{command.dma_address, command.domain};
 	});
+	return {};
 }
 
-void execute(ReplayState& state, const StatsCommand& command) {
-	const auto result = state.iommu->record_stats(command.domain);
-	if (!result)
-		throw std::runtime_error(result.error());
+std::expected<void, std::string> execute(ReplayState& state, const StatsCommand& command) {
+	return state.iommu->record_stats(command.domain);
 }
 
-void execute(ReplayState& state, const Flush&) { state.trace->flush(); }
+std::expected<void, std::string> execute(ReplayState& state, const Flush&) {
+	state.trace->flush();
+	if (state.trace->failed())
+		return std::unexpected("Could not write trace");
+	return {};
+}
 
-void run_commands(ReplayState& state, std::istream& input, std::size_t& line_number,
+std::expected<void, std::string> run_commands(ReplayState& state, std::istream& input, std::size_t& line_number,
                   std::ostream* replies) {
 	std::string line;
 	while (std::getline(input, line)) {
@@ -327,92 +402,93 @@ void run_commands(ReplayState& state, std::istream& input, std::size_t& line_num
 		if (!(arguments >> operation) || operation.front() == '#')
 			continue;
 		if (!state.iommu && operation != "iommu")
-			throw std::runtime_error("Expected iommu <page_size> <levels> first");
+			return std::unexpected("Expected iommu <page_size> <levels> first");
 
-		const auto command = parse_command(operation, arguments, state.bindings);
-		std::visit([&](const auto& parsed) { execute(state, parsed); }, command);
+		const auto parsed_command = parse_command(operation, arguments, state.bindings);
+		if (!parsed_command)
+			return std::unexpected(parsed_command.error());
+		const auto& command = *parsed_command;
+		const auto result = std::visit([&](const auto& parsed) { return execute(state, parsed); }, command);
+		if (!result)
+			return std::unexpected(result.error());
 		if (state.trace->failed())
-			throw std::runtime_error("Could not write trace");
+			return std::unexpected("Could not write trace");
 		if (replies && std::holds_alternative<Flush>(command)) {
 			*replies << "ok\n" << std::flush;
 			if (!*replies)
-				throw std::runtime_error("Could not acknowledge flush");
+				return std::unexpected("Could not acknowledge flush");
 		}
 	}
 
 	if (!input.eof())
-		throw std::runtime_error("Could not read workload");
+		return std::unexpected("Could not read workload");
+	return {};
 }
 
-void replay(std::istream& input, std::ostream& output, Trace::Method method,
+std::expected<void, std::string> replay(std::istream& input, std::ostream& output, Trace::Method method,
             std::size_t& line_number, std::ostream* replies = nullptr) {
 	ReplayState state{output, method, {}, {}, {}, {}, {}};
-	try {
-		run_commands(state, input, line_number, replies);
-	} catch (...) {
-		if (state.trace)
-			state.trace->flush();
-		throw;
-	}
-	if (!state.trace)
-		throw std::runtime_error("Missing iommu configuration");
-	state.trace->flush();
-	if (state.trace->failed())
-		throw std::runtime_error("Could not finish writing trace");
+	const auto result = run_commands(state, input, line_number, replies);
+	if (state.trace)
+		state.trace->flush();
+	if (!result)
+		return std::unexpected(result.error());
+	if (state.trace && state.trace->failed())
+		return std::unexpected("Could not finish writing trace");
+	return {};
 }
 
-void run_file(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
-	if (fs::exists(output_path) && fs::equivalent(input_path, output_path))
-		throw std::runtime_error("Input and output files must be different");
+std::expected<void, std::string> run_file(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
 	std::ifstream input(input_path);
 	if (!input)
-		throw std::runtime_error("Could not open workload");
+		return std::unexpected("Could not open workload " + input_path.string());
+
+	if (fs::exists(output_path) && fs::equivalent(input_path, output_path))
+		return std::unexpected("Input and output files must be different");
 
 	auto temporary = output_path;
 	temporary += ".tmp";
 	std::ofstream output(temporary, std::ios::out | std::ios::noreplace);
 	if (!output)
-		throw std::runtime_error("Could not create temporary trace " + temporary.string());
+		return std::unexpected("Could not create temporary trace " + temporary.string());
 
 	std::size_t line_number = 0;
-	try {
-		replay(input, output, method, line_number);
-		output.close();
-		if (!output)
-			throw std::runtime_error("Could not finish writing trace");
-		fs::rename(temporary, output_path);
-	} catch (const std::exception& error) {
-		if (output.is_open())
-			output.close();
-		std::error_code ignored;
-		fs::remove(temporary, ignored);
-		throw std::runtime_error("Line " + std::to_string(line_number) + ": " + error.what());
-	}
-}
+	const auto result = replay(input, output, method, line_number);
+	if (!result)
+		return std::unexpected("Line " + std::to_string(line_number) + ": " + result.error());
 
-int run_stdin(const fs::path& output_path, Trace::Method method) {
-	std::ofstream output(output_path, std::ios::trunc);
-	if (!output)
-		throw std::runtime_error("Could not open trace file " + output_path.string());
-	std::size_t line_number = 0;
-	try {
-		replay(std::cin, output, method, line_number, &std::cout);
-	} catch (const std::exception& error) {
-		throw std::runtime_error("Line " + std::to_string(line_number) + ": " + error.what());
-	}
 	output.close();
 	if (!output)
-		throw std::runtime_error("Could not finish writing trace");
-	return 0;
+		return std::unexpected("Could not finish writing trace");
+
+	std::error_code error;
+	fs::rename(temporary, output_path, error);
+	if (error)
+		return std::unexpected("Could not publish trace: " + error.message());
+	return {};
 }
 
-int run_directory(const fs::path& input_directory, const fs::path& output_directory,
+std::expected<void, std::string> run_stdin(const fs::path& output_path, Trace::Method method) {
+	std::ofstream output(output_path, std::ios::trunc);
+	if (!output)
+		return std::unexpected("Could not open trace file " + output_path.string());
+	std::size_t line_number = 0;
+	const auto result = replay(std::cin, output, method, line_number, &std::cout);
+	if (!result)
+		return std::unexpected("Line " + std::to_string(line_number) + ": " + result.error());
+	output.close();
+	if (!output)
+		return std::unexpected("Could not finish writing trace");
+	return {};
+}
+
+std::expected<void, std::string> run_directory(const fs::path& input_directory, const fs::path& output_directory,
                   Trace::Method method) {
 	if (!fs::is_directory(input_directory))
-		throw std::runtime_error("Input path must be a directory");
+		return std::unexpected("Input path must be a directory");
 	fs::create_directories(output_directory);
 	if (fs::equivalent(input_directory, output_directory))
-		throw std::runtime_error("Input and output directories must be different");
+		return std::unexpected("Input and output directories must be different");
 
 	std::vector<fs::path> workloads;
 	for (const auto& entry : fs::directory_iterator(input_directory)) {
@@ -425,14 +501,15 @@ int run_directory(const fs::path& input_directory, const fs::path& output_direct
 	for (const auto& workload : workloads) {
 		auto output_path = output_directory / workload.filename();
 		output_path += method == Trace::Method::text ? ".trace" : ".jsonl";
-		try {
-			run_file(workload, output_path, method);
-		} catch (const std::exception& error) {
-			std::cerr << workload << ": " << error.what() << '\n';
+		const auto result = run_file(workload, output_path, method);
+		if (!result) {
+			std::cerr << workload << ": " << result.error() << '\n';
 			failed = true;
 		}
 	}
-	return failed ? 1 : 0;
+	if (failed)
+		return std::unexpected("One or more workloads failed");
+	return {};
 }
 
 void print_help(std::ostream& out, std::string_view program) {
@@ -489,16 +566,20 @@ int main(int argc, char* argv[]) {
 			method = Trace::Method::text;
 	}
 
-	try {
-		if (file_mode) {
-			run_file(argv[2], argv[3], method);
-			return 0;
-		}
-		if (std::string_view(argv[1]) == "--stdin")
-			return run_stdin(argv[2], method);
-		return run_directory(argv[1], argv[2], method);
-	} catch (const std::exception& error) {
-		std::cerr << error.what() << '\n';
-		return 1;
+	if (file_mode) {
+		const auto result = run_file(argv[2], argv[3], method);
+		if (!result)
+			exit_gracefully(result.error());
+		return 0;
 	}
+	if (std::string_view(argv[1]) == "--stdin") {
+		const auto result = run_stdin(argv[2], method);
+		if (!result)
+			exit_gracefully(result.error());
+		return 0;
+	}
+	const auto result = run_directory(argv[1], argv[2], method);
+	if (!result)
+		exit_gracefully(result.error());
+	return 0;
 }

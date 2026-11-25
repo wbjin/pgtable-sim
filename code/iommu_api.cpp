@@ -1,7 +1,6 @@
 #include "iommu_api.hpp"
 #include "trace.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <limits>
 #include <stdexcept>
@@ -19,9 +18,8 @@ constexpr std::size_t num_entries_per_table(PG_SIZES pg_size) {
 }
 
 constexpr std::size_t block_size_at_level(PG_SIZES pg_size, int level, int levels) {
-	if (levels < 1 || levels > 4 || level < 0 || level >= levels) {
-		throw std::out_of_range("invalid page-table level");
-	}
+	if (levels < 1 || levels > 4 || level < 0 || level >= levels)
+		panic_abort("invalid page-table level");
 
 	const auto entries     = num_entries_per_table(pg_size);
 	const int index_bits   = std::countr_zero(entries);
@@ -32,7 +30,7 @@ constexpr std::size_t block_size_at_level(PG_SIZES pg_size, int level, int level
 
 std::size_t get_addr_index(vaddr_t addr, int level, int levels, PG_SIZES pg_size) {
 	if (levels < 1 || levels > 4 || level < 0 || level >= levels)
-		throw std::out_of_range("Invalid page table level");
+		panic_abort("Cannot compute address index for an invalid page-table level");
 
 	const auto page_bytes        = static_cast<vaddr_t>(pg_size);
 	const auto entries_per_table = num_entries_per_table(pg_size);
@@ -79,14 +77,14 @@ std::expected<PageTable::EntryKind, PageTable::EntryError> PageTable::entry_kind
 
 std::reference_wrapper<PageTable> PageTable::create_child(vaddr_t addr) {
 	if (addr < base_iova_ || addr - base_iova_ >= span_size_)
-		throw std::invalid_argument("IOVA out of range");
+		panic_abort("Cannot create child outside the page-table IOVA range");
 
 	if (level_ == levels_ - 1)
-		throw std::runtime_error("Cannot descend further");
+		panic_abort("Cannot create a child below the leaf level");
 
 	auto index = get_addr_index(addr, level_, levels_, pg_size_);
 	if (table_.contains(index))
-		throw std::runtime_error("Entry already exists");
+		panic_abort("Cannot create a child in an occupied page-table entry");
 
 	vaddr_t child_base_iova = base_iova_ + index * block_size_at_level(pg_size_, level_, levels_);
 	const auto entry =
@@ -98,33 +96,38 @@ std::reference_wrapper<PageTable> PageTable::create_child(vaddr_t addr) {
 
 void PageTable::create_mapping(vaddr_t addr, paddr_t paddr) {
 	if (addr < base_iova_ || addr - base_iova_ >= span_size_)
-		throw std::invalid_argument("IOVA out of range");
+		panic_abort("Cannot create mapping outside the page-table IOVA range");
 
 	if (!is_aligned(addr, block_size_) || !is_aligned(paddr, block_size_))
-		throw std::invalid_argument("IOVA or paddr not aligned to block size");
+		panic_abort("IOVA or paddr not aligned to block size");
 
 	const auto index    = get_addr_index(addr, level_, levels_, pg_size_);
 	const bool inserted = table_.try_emplace(index, Mapping{paddr}).second;
 	if (!inserted)
-		throw std::invalid_argument("IOVA already contains child table or mapping");
+		panic_abort("IOVA already contains child table or mapping");
 }
 
 void PageTable::erase_mapping(vaddr_t addr) {
 	if (addr < base_iova_ || addr - base_iova_ >= span_size_)
-		throw std::invalid_argument("IOVA out of range");
+		panic_abort("Cannot erase mapping outside the page-table IOVA range");
 
 	const auto index = get_addr_index(addr, level_, levels_, pg_size_);
 	const auto entry = table_.find(index);
 	if (entry == table_.end() || !std::holds_alternative<Mapping>(entry->second))
-		throw std::logic_error("Page-table entry does not contain a mapping");
+		panic_abort("Page-table entry does not contain a mapping");
 
 	table_.erase(entry);
 }
 
 IOMMU::IOMMU(PG_SIZES page_size, int levels, std::shared_ptr<Trace> trace)
     : pg_size_(page_size),
-      levels_(std::clamp(levels, 1, 4)),
-      trace_(std::move(trace)) {}
+      levels_(levels),
+      trace_(std::move(trace)) {
+	if (page_size != PG_SIZES::SIZE_4_KIB && page_size != PG_SIZES::SIZE_16_KIB)
+		throw std::invalid_argument("Page size must be 4096 or 16384");
+	if (levels < 1 || levels > 4)
+		throw std::invalid_argument("Depth must be between 1 and 4");
+}
 
 void IOMMU::record(const TraceEvent& event) const noexcept {
 	if (trace_)
@@ -150,9 +153,9 @@ void IOMMU::record_completion(int domain, TraceOperation operation) const noexce
 	record({domain, completion});
 }
 
-int IOMMU::domain_alloc() {
+std::expected<int, std::string> IOMMU::domain_alloc() {
 	if (domains_.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-		throw std::overflow_error("No IOMMU domain IDs available");
+		return std::unexpected("No IOMMU domain IDs available");
 
 	const auto id = static_cast<int>(domains_.size());
 	domains_.try_emplace(id, pg_size_, levels_);
@@ -160,7 +163,12 @@ int IOMMU::domain_alloc() {
 	return id;
 }
 
-IOMMU::Stats IOMMU::get_stats(int domain) const { return domains_.at(domain).stats; }
+std::expected<IOMMU::Stats, std::string> IOMMU::get_stats(int domain) const {
+	const auto it = domains_.find(domain);
+	if (it == domains_.end())
+		return std::unexpected("Unknown IOMMU domain: " + std::to_string(domain));
+	return it->second.stats;
+}
 
 std::expected<void, std::string> IOMMU::record_stats(int domain) const {
 	const auto it = domains_.find(domain);
@@ -216,7 +224,7 @@ IOMMU::MAP_RESULT IOMMU::map(int domain, vaddr_t iova, paddr_t paddr, std::size_
 			const bool block_fits = block_size <= remaining && is_aligned(chunk_iova, block_size) &&
 			                        is_aligned(chunk_paddr, block_size);
 			if (!block_fits && level == levels_ - 1)
-				throw std::logic_error("Mapping chunk did not fit at the leaf");
+				panic_abort("Mapping chunk did not fit at the leaf");
 
 			// An absent child during preflight leaves all deeper slots empty.
 			if (!table) {
@@ -227,7 +235,7 @@ IOMMU::MAP_RESULT IOMMU::map(int domain, vaddr_t iova, paddr_t paddr, std::size_
 
 			auto lookup = table->get_entry(chunk_iova);
 			if (!lookup && lookup.error() != PageTable::EntryError::missing_entry)
-				throw std::logic_error("Page-table walk reached a table outside the IOVA range");
+				panic_abort("Page-table walk reached a table outside the IOVA range");
 
 			if (!lookup && block_fits) {
 				if (insert) {
@@ -268,7 +276,7 @@ IOMMU::MAP_RESULT IOMMU::map(int domain, vaddr_t iova, paddr_t paddr, std::size_
 				return 0;
 			table = child->get();
 		}
-		throw std::logic_error("Page-table walk ended without selecting a mapping level");
+		panic_abort("Page-table walk ended without selecting a mapping level");
 	};
 
 	const auto walk_range = [&](bool insert) -> bool {
@@ -285,8 +293,7 @@ IOMMU::MAP_RESULT IOMMU::map(int domain, vaddr_t iova, paddr_t paddr, std::size_
 	if (!walk_range(false))
 		return finish(MAP_RESULT::FAILURE);
 	if (!walk_range(true))
-		throw std::logic_error("Mapping conflict happened after we checked that there shouldn't be a "
-		                       "conflict, bug somewhere");
+		panic_abort("Mapping insertion found a conflict after preflight succeeded");
 	++state.stats.num_maps;
 	return finish(MAP_RESULT::SUCCESS);
 }
@@ -318,7 +325,7 @@ std::size_t IOMMU::unmap(int domain, vaddr_t iova, std::size_t size) {
 			if (!lookup && lookup.error() == PageTable::EntryError::missing_entry)
 				return 0;
 			if (!lookup)
-				throw std::logic_error("Page-table walk reached a table outside the IOVA range");
+				panic_abort("Page-table walk reached a table outside the IOVA range");
 
 			if (const auto* child = std::get_if<PageTable::Child>(&lookup->get())) {
 				table = child->get();
@@ -339,7 +346,7 @@ std::size_t IOMMU::unmap(int domain, vaddr_t iova, std::size_t size) {
 			        TraceEvent::MappingChanged{TraceOperation::unmap, level, addr, block_size, paddr}});
 			return block_size;
 		}
-		throw std::logic_error("Page-table walk ended without finding a mapping");
+		panic_abort("Page-table walk ended without finding a mapping");
 	};
 
 	std::size_t removed = 0;

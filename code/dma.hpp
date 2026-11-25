@@ -40,7 +40,7 @@ public:
 	    vaddr_t end, std::shared_ptr<Trace> trace = {});
 
 	// Create an IOMMU domain and its corresponding IOVA allocator.
-	int domain_alloc();
+	std::expected<int, std::string> domain_alloc();
 
 	// Map existing physical backing and return its DMA address, including the offset.
 	std::expected<vaddr_t, std::string> map_pages(int domain, paddr_t page_base, std::size_t offset,

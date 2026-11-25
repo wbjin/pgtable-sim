@@ -103,9 +103,11 @@ void DMA::record(const TraceEvent& event) const noexcept {
 		trace_->record(event);
 }
 
-int DMA::domain_alloc() {
-	const auto domain = iommu_->domain_alloc();
-	iova_allocators_.try_emplace(domain, granule_, start_, end_);
+std::expected<int, std::string> DMA::domain_alloc() {
+	auto domain = iommu_->domain_alloc();
+	if (!domain)
+		return domain;
+	iova_allocators_.try_emplace(*domain, granule_, start_, end_);
 	return domain;
 }
 

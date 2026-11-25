@@ -77,11 +77,11 @@ public:
 	};
 
 	IOMMU(PG_SIZES page_size, int levels, std::shared_ptr<Trace> trace = {});
-	int domain_alloc();
+	std::expected<int, std::string> domain_alloc();
 	MAP_RESULT map(int domain, vaddr_t iova, paddr_t paddr, std::size_t size);
 	std::size_t unmap(int domain, vaddr_t iova, std::size_t size);
 
-	Stats get_stats(int domain) const;
+	std::expected<Stats, std::string> get_stats(int domain) const;
 	std::expected<void, std::string> record_stats(int domain) const;
 
 private:

@@ -2,8 +2,37 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <source_location>
+#include <string_view>
+#include <version>
 
 namespace pgtable_sim {
+
+[[noreturn]] inline void
+panic_abort(std::string_view message,
+            std::source_location where = std::source_location::current()) noexcept {
+	std::fputs("panic: ", stderr);
+	if (!message.empty())
+		std::fwrite(message.data(), 1, message.size(), stderr);
+	std::fprintf(stderr, " at %s:%ju in %s\n", where.file_name(),
+	             static_cast<std::uintmax_t>(where.line()), where.function_name());
+	std::fflush(stderr);
+	std::abort();
+}
+
+[[noreturn]] inline void
+panic_exit(std::string_view message,
+           std::source_location where = std::source_location::current()) noexcept {
+	std::fputs("panic: ", stderr);
+	if (!message.empty())
+		std::fwrite(message.data(), 1, message.size(), stderr);
+	std::fprintf(stderr, " at %s:%ju in %s\n", where.file_name(),
+	             static_cast<std::uintmax_t>(where.line()), where.function_name());
+	std::fflush(stderr);
+	std::exit(EXIT_FAILURE);
+}
 
 using paddr_t = std::uint64_t;
 using vaddr_t = std::uint64_t;
