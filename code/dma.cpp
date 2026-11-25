@@ -107,14 +107,14 @@ std::expected<int, std::string> DMA::domain_alloc() {
 	auto domain = iommu_->domain_alloc();
 	if (!domain)
 		return domain;
-	iova_allocators_.try_emplace(*domain, granule_, start_, end_);
+	domains_.try_emplace(*domain, granule_, start_, end_);
 	return domain;
 }
 
 std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base,
                                                    std::size_t offset, std::size_t size_bytes,
                                                    vaddr_t address_limit) {
-	auto domain_entry         = iova_allocators_.find(domain);
+	auto domain_entry         = domains_.find(domain);
 	const auto granule_mask   = granule_ - 1;
 	const auto max_size       = std::numeric_limits<std::size_t>::max();
 	const auto max_address    = std::numeric_limits<paddr_t>::max();
@@ -124,7 +124,7 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 	const auto buffer_span    = page_offset + size_bytes;
 	const auto mapped_size    = (buffer_span + granule_mask) & ~granule_mask;
 
-	if (domain_entry == iova_allocators_.end())
+	if (domain_entry == domains_.end())
 		return std::unexpected("Unknown DMA domain");
 	if (size_bytes == 0)
 		return std::unexpected("DMA mapping size must be nonzero");
@@ -143,7 +143,7 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 	if (buffer_span > max_size - granule_mask)
 		return std::unexpected("DMA mapping size rounding overflows");
 
-	auto& allocator = domain_entry->second;
+	auto& allocator = domain_entry->second.allocator;
 	const auto iova = allocator.allocate(mapped_size, granule_, address_limit);
 	if (!iova)
 		return std::unexpected(iova.error());
@@ -154,39 +154,39 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 		return std::unexpected("Could not install DMA mapping");
 	}
 
+	const auto dma_address = *iova + page_offset;
+	domain_entry->second.mappings.emplace(dma_address, Mapping{*iova, size_bytes, mapped_size});
+
 	record({domain, TraceEvent::DMAMapPagesCompleted{size_bytes, *iova, physical_base, mapped_size}});
-	return *iova + page_offset;
+	return dma_address;
 }
 
 std::expected<void, std::string> DMA::unmap_pages(int domain, vaddr_t dma_address,
                                                   std::size_t size_bytes) {
-	auto domain_entry = iova_allocators_.find(domain);
-	if (domain_entry == iova_allocators_.end())
+	auto domain_entry = domains_.find(domain);
+	if (domain_entry == domains_.end())
 		return std::unexpected("Unknown DMA domain");
 	if (size_bytes == 0)
 		return std::unexpected("DMA unmapping size must be nonzero");
 	if (size_bytes - 1 > std::numeric_limits<vaddr_t>::max() - dma_address)
 		return std::unexpected("DMA address range overflows");
 
-	const auto granule_mask = granule_ - 1;
-	const auto page_offset  = static_cast<std::size_t>(dma_address & granule_mask);
-	const auto iova_base    = dma_address - page_offset;
-	const auto max_size     = std::numeric_limits<std::size_t>::max();
-	if (size_bytes > max_size - page_offset)
-		return std::unexpected("DMA unmapping size plus page offset overflows");
-	const auto buffer_span = page_offset + size_bytes;
-	if (buffer_span > max_size - granule_mask)
-		return std::unexpected("DMA unmapping size rounding overflows");
-	const auto mapped_size = (buffer_span + granule_mask) & ~granule_mask;
-	if (iova_base < start_ || iova_base > end_ || mapped_size - 1 > end_ - iova_base)
-		return std::unexpected("DMA unmapping range is outside the IOVA aperture");
+	auto& mappings = domain_entry->second.mappings;
+	const auto mapping = mappings.find(dma_address);
+	if (mapping == mappings.end())
+		return std::unexpected("DMA address does not identify an active mapping");
+	if (size_bytes != mapping->second.requested_size)
+		return std::unexpected("DMA unmapping size does not match the original mapping");
 
-	if (iommu_->unmap(domain, iova_base, mapped_size) != mapped_size)
+	const auto& reservation = mapping->second;
+	if (iommu_->unmap(domain, reservation.iova_base, reservation.mapped_size) !=
+	    reservation.mapped_size)
 		return std::unexpected("Could not remove the entire DMA mapping");
 
-	auto released = domain_entry->second.release(iova_base);
+	auto released = domain_entry->second.allocator.release(reservation.iova_base);
 	if (!released)
 		return released;
+	mappings.erase(mapping);
 
 	record({domain, TraceEvent::DMAUnmapPagesCompleted{dma_address}});
 	return {};

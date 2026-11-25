@@ -59,8 +59,22 @@ private:
 	vaddr_t start_{};
 	vaddr_t end_{};
 
-	// IOMMU domain ID to its IOVA allocator.
-	std::unordered_map<int, IOVAAllocator> iova_allocators_{};
+	struct Mapping {
+		vaddr_t iova_base;
+		std::size_t requested_size;
+		std::size_t mapped_size;
+	};
+
+	struct Domain {
+		Domain(std::size_t granule, vaddr_t start, vaddr_t end)
+		    : allocator(granule, start, end) {}
+
+		IOVAAllocator allocator;
+		// Returned DMA address to the original buffer and reservation geometry.
+		std::unordered_map<vaddr_t, Mapping> mappings;
+	};
+
+	std::unordered_map<int, Domain> domains_{};
 };
 
 } // namespace pgtable_sim
