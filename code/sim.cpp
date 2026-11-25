@@ -486,7 +486,11 @@ std::expected<void, std::string> run_directory(const fs::path& input_directory, 
                   Trace::Method method) {
 	if (!fs::is_directory(input_directory))
 		return std::unexpected("Input path must be a directory");
-	fs::create_directories(output_directory);
+	std::error_code error;
+	fs::create_directories(output_directory, error);
+	if (error)
+		return std::unexpected("Could not create output directory " + output_directory.string() +
+		                       ": " + error.message());
 	if (fs::equivalent(input_directory, output_directory))
 		return std::unexpected("Input and output directories must be different");
 
