@@ -6,6 +6,7 @@
 #include <expected>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -20,8 +21,9 @@ class IOVAAllocator {
 public:
 	IOVAAllocator(std::size_t granule, vaddr_t start, vaddr_t end);
 
+	// Omitting the limit allows allocation through the configured range end.
 	std::expected<vaddr_t, std::string> allocate(std::size_t size_bytes, std::size_t alignment_bytes,
-	                                             vaddr_t address_limit);
+	                                             std::optional<vaddr_t> address_limit = std::nullopt);
 
 	std::expected<void, std::string> release(vaddr_t base);
 
@@ -44,7 +46,7 @@ public:
 
 	// Map existing physical backing and return its DMA address, including the offset.
 	std::expected<vaddr_t, std::string> map_pages(int domain, paddr_t page_base, std::size_t offset,
-	                                              std::size_t size_bytes, vaddr_t address_limit);
+	                                              std::size_t size_bytes);
 
 	std::expected<void, std::string> unmap_pages(int domain, vaddr_t dma_address,
 	                                             std::size_t size_bytes);

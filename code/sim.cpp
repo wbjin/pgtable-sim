@@ -159,7 +159,6 @@ struct DMAMapPages {
 	paddr_t page_base;
 	std::size_t offset;
 	std::size_t size;
-	vaddr_t address_limit;
 	std::optional<std::string> result;
 };
 
@@ -226,7 +225,6 @@ parse_command(const std::string& operation, std::istringstream& input, const Bin
 		TRY_ASSIGN(args.page_base, read_address(input, bindings));
 		TRY_ASSIGN(args.offset, read_number<std::size_t>(input));
 		TRY_ASSIGN(args.size, read_number<std::size_t>(input));
-		TRY_ASSIGN(args.address_limit, read_number<vaddr_t>(input));
 		TRY_ASSIGN(args.result, read_result_name(input, bindings));
 	} else if (operation == "dma_unmap_pages") {
 		auto& args = command.emplace<DMAUnmapPages>();
@@ -329,7 +327,7 @@ std::expected<void, std::string> execute(ReplayState& state, const IOMMUUnmap& c
 	const auto unmapped = state.iommu->unmap(command.domain, command.iova, command.size);
 	if (unmapped != command.size)
 		return std::unexpected("IOMMU unmap incomplete: requested " + std::to_string(command.size) +
-		                         " bytes, unmapped " + std::to_string(unmapped));
+		                       " bytes, unmapped " + std::to_string(unmapped));
 	return {};
 }
 
@@ -359,8 +357,8 @@ std::expected<void, std::string> execute(ReplayState& state, const DMADomainAllo
 std::expected<void, std::string> execute(ReplayState& state, const DMAMapPages& command) {
 	if (!state.dma)
 		return std::unexpected("Expected dma configuration before DMA operations");
-	const auto mapped = state.dma->map_pages(
-	  command.domain, command.page_base, command.offset, command.size, command.address_limit);
+	const auto mapped =
+	  state.dma->map_pages(command.domain, command.page_base, command.offset, command.size);
 	if (!mapped)
 		return std::unexpected("DMA map failed: " + mapped.error());
 	if (command.result)
@@ -371,8 +369,7 @@ std::expected<void, std::string> execute(ReplayState& state, const DMAMapPages& 
 std::expected<void, std::string> execute(ReplayState& state, const DMAUnmapPages& command) {
 	if (!state.dma)
 		return std::unexpected("Expected dma configuration before DMA operations");
-	const auto unmapped =
-	  state.dma->unmap_pages(command.domain, command.dma_address, command.size);
+	const auto unmapped = state.dma->unmap_pages(command.domain, command.dma_address, command.size);
 	if (!unmapped)
 		return std::unexpected("DMA unmap failed: " + unmapped.error());
 	std::erase_if(state.bindings, [&](const auto& entry) {
@@ -392,8 +389,8 @@ std::expected<void, std::string> execute(ReplayState& state, const Flush&) {
 	return {};
 }
 
-std::expected<void, std::string> run_commands(ReplayState& state, std::istream& input, std::size_t& line_number,
-                  std::ostream* replies) {
+std::expected<void, std::string> run_commands(ReplayState& state, std::istream& input,
+                                              std::size_t& line_number, std::ostream* replies) {
 	std::string line;
 	while (std::getline(input, line)) {
 		++line_number;
@@ -408,7 +405,8 @@ std::expected<void, std::string> run_commands(ReplayState& state, std::istream& 
 		if (!parsed_command)
 			return std::unexpected(parsed_command.error());
 		const auto& command = *parsed_command;
-		const auto result = std::visit([&](const auto& parsed) { return execute(state, parsed); }, command);
+		const auto result =
+		  std::visit([&](const auto& parsed) { return execute(state, parsed); }, command);
 		if (!result)
 			return std::unexpected(result.error());
 		if (state.trace->failed())
@@ -425,8 +423,9 @@ std::expected<void, std::string> run_commands(ReplayState& state, std::istream& 
 	return {};
 }
 
-std::expected<void, std::string> replay(std::istream& input, std::ostream& output, Trace::Method method,
-            std::size_t& line_number, std::ostream* replies = nullptr) {
+std::expected<void, std::string> replay(std::istream& input, std::ostream& output,
+                                        Trace::Method method, std::size_t& line_number,
+                                        std::ostream* replies = nullptr) {
 	ReplayState state{output, method, {}, {}, {}, {}, {}};
 	const auto result = run_commands(state, input, line_number, replies);
 	if (state.trace)
@@ -438,7 +437,8 @@ std::expected<void, std::string> replay(std::istream& input, std::ostream& outpu
 	return {};
 }
 
-std::expected<void, std::string> run_file(const fs::path& input_path, const fs::path& output_path, Trace::Method method) {
+std::expected<void, std::string> run_file(const fs::path& input_path, const fs::path& output_path,
+                                          Trace::Method method) {
 	std::ifstream input(input_path);
 	if (!input)
 		return std::unexpected("Could not open workload " + input_path.string());
@@ -453,7 +453,7 @@ std::expected<void, std::string> run_file(const fs::path& input_path, const fs::
 		return std::unexpected("Could not create temporary trace " + temporary.string());
 
 	std::size_t line_number = 0;
-	const auto result = replay(input, output, method, line_number);
+	const auto result       = replay(input, output, method, line_number);
 	if (!result)
 		return std::unexpected("Line " + std::to_string(line_number) + ": " + result.error());
 
@@ -473,7 +473,7 @@ std::expected<void, std::string> run_stdin(const fs::path& output_path, Trace::M
 	if (!output)
 		return std::unexpected("Could not open trace file " + output_path.string());
 	std::size_t line_number = 0;
-	const auto result = replay(std::cin, output, method, line_number, &std::cout);
+	const auto result       = replay(std::cin, output, method, line_number, &std::cout);
 	if (!result)
 		return std::unexpected("Line " + std::to_string(line_number) + ": " + result.error());
 	output.close();
@@ -482,15 +482,16 @@ std::expected<void, std::string> run_stdin(const fs::path& output_path, Trace::M
 	return {};
 }
 
-std::expected<void, std::string> run_directory(const fs::path& input_directory, const fs::path& output_directory,
-                  Trace::Method method) {
+std::expected<void, std::string> run_directory(const fs::path& input_directory,
+                                               const fs::path& output_directory,
+                                               Trace::Method method) {
 	if (!fs::is_directory(input_directory))
 		return std::unexpected("Input path must be a directory");
 	std::error_code error;
 	fs::create_directories(output_directory, error);
 	if (error)
-		return std::unexpected("Could not create output directory " + output_directory.string() +
-		                       ": " + error.message());
+		return std::unexpected("Could not create output directory " + output_directory.string() + ": " +
+		                       error.message());
 	if (fs::equivalent(input_directory, output_directory))
 		return std::unexpected("Input and output directories must be different");
 
@@ -535,7 +536,7 @@ Commands:
   mm_free_pages <physical_base> <order>
   dma <granule> <iova_start> <iova_end_inclusive>    Requires mm.
   dma_domain_alloc
-  dma_map_pages <domain> <page_base> <offset> <size_bytes> <address_limit> [@name]
+  dma_map_pages <domain> <page_base> <offset> <size_bytes> [@name]
   dma_unmap_pages <domain> <dma_address> <size_bytes>
   stats <domain>                            Trace current counters for the specified domain.
   flush                                     Write pending trace events; stdin mode replies ok.

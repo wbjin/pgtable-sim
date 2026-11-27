@@ -28,7 +28,7 @@ IOVAAllocator::IOVAAllocator(std::size_t granule, vaddr_t start, vaddr_t end)
 
 std::expected<vaddr_t, std::string> IOVAAllocator::allocate(std::size_t size_bytes,
                                                             std::size_t alignment_bytes,
-                                                            vaddr_t address_limit) {
+                                                            std::optional<vaddr_t> address_limit) {
 	if (size_bytes == 0)
 		return std::unexpected("IOVA allocation size must be nonzero");
 	if ((size_bytes & (granule_ - 1)) != 0)
@@ -38,7 +38,7 @@ std::expected<vaddr_t, std::string> IOVAAllocator::allocate(std::size_t size_byt
 	if (alignment_bytes < granule_)
 		return std::unexpected("IOVA alignment is smaller than the granule");
 
-	const auto upper = std::min(end_, address_limit);
+	const auto upper = std::min(end_, address_limit.value_or(end_));
 	if (upper < start_)
 		return std::unexpected("IOVA address limit is below the range start");
 
@@ -112,8 +112,7 @@ std::expected<int, std::string> DMA::domain_alloc() {
 }
 
 std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base,
-                                                   std::size_t offset, std::size_t size_bytes,
-                                                   vaddr_t address_limit) {
+                                                   std::size_t offset, std::size_t size_bytes) {
 	auto domain_entry         = domains_.find(domain);
 	const auto granule_mask   = granule_ - 1;
 	const auto max_size       = std::numeric_limits<std::size_t>::max();
@@ -130,8 +129,6 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 		return std::unexpected("DMA mapping size must be nonzero");
 	if ((page_base & (granule_ - 1)) != 0)
 		return std::unexpected("DMA physical page base is not granule aligned");
-	if (address_limit < start_)
-		return std::unexpected("DMA address limit is below the IOVA range start");
 
 	if (offset > max_address - page_base)
 		return std::unexpected("DMA physical address offset overflows");
@@ -144,7 +141,7 @@ std::expected<vaddr_t, std::string> DMA::map_pages(int domain, paddr_t page_base
 		return std::unexpected("DMA mapping size rounding overflows");
 
 	auto& allocator = domain_entry->second.allocator;
-	const auto iova = allocator.allocate(mapped_size, granule_, address_limit);
+	const auto iova = allocator.allocate(mapped_size, granule_);
 	if (!iova)
 		return std::unexpected(iova.error());
 
@@ -171,7 +168,7 @@ std::expected<void, std::string> DMA::unmap_pages(int domain, vaddr_t dma_addres
 	if (size_bytes - 1 > std::numeric_limits<vaddr_t>::max() - dma_address)
 		return std::unexpected("DMA address range overflows");
 
-	auto& mappings = domain_entry->second.mappings;
+	auto& mappings     = domain_entry->second.mappings;
 	const auto mapping = mappings.find(dma_address);
 	if (mapping == mappings.end())
 		return std::unexpected("DMA address does not identify an active mapping");
