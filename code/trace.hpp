@@ -54,7 +54,7 @@ struct TraceEvent {
 
 	using Payload =
 	  std::variant<TableAllocated, MappingChanged, OperationCompleted, DMAMapPagesCompleted,
-	               DMAUnmapPagesCompleted, IOMMU::Stats, IOMMUConfigured>;
+		             DMAUnmapPagesCompleted, IOMMU::Stats, IOMMUConfigured>;
 
 	std::optional<int> domain; // Configuration applies to the entire IOMMU.
 	Payload payload;
