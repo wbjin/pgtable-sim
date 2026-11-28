@@ -8,6 +8,21 @@
 #include <string_view>
 #include <version>
 
+#define TRY(expression)                                                                            \
+	do {                                                                                             \
+		auto try_result = (expression);                                                                \
+		if (!try_result)                                                                               \
+			return std::unexpected(std::move(try_result.error()));                                       \
+	} while (false)
+
+#define TRY_ASSIGN(target, expression)                                                             \
+	do {                                                                                             \
+		auto try_assign_result = (expression);                                                         \
+		if (!try_assign_result)                                                                        \
+			return std::unexpected(std::move(try_assign_result.error()));                                \
+		(target) = std::move(*try_assign_result);                                                      \
+	} while (false)
+
 namespace pgtable_sim {
 
 [[noreturn]] inline void

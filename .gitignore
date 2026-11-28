@@ -12,8 +12,8 @@ build/*
 
 compile_commands.json
 
-build
-build/*
+out
+out/*
 
 build_local
 build_local/*
@@ -25,3 +25,6 @@ build_local/*
 test-*
 
 *.out
+
+hidden
+hidden/*

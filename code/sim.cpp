@@ -22,14 +22,6 @@
 #include "mm.hpp"
 #include "trace.hpp"
 
-#define TRY_ASSIGN(target, expression)                                                             \
-	do {                                                                                             \
-		auto try_assign_result = (expression);                                                         \
-		if (!try_assign_result)                                                                        \
-			return std::unexpected(std::move(try_assign_result.error()));                                \
-		(target) = std::move(*try_assign_result);                                                      \
-	} while (false)
-
 using namespace pgtable_sim;
 namespace fs = std::filesystem;
 
