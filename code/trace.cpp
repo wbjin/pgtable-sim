@@ -100,6 +100,10 @@ Trace::Trace(std::ostream& output, Method method, std::size_t page_size, int lev
 void Trace::record(const TraceEvent& event) noexcept {
 	if (failed_)
 		return;
+	if (!event.domain && !std::holds_alternative<TraceEvent::IOMMUConfigured>(event.payload)) {
+		failed_ = true;
+		return;
+	}
 	if (method_ == Method::text && std::holds_alternative<TraceEvent::MappingChanged>(event.payload))
 		return;
 	if (method_ == Method::jsonl && next_sequence_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -143,10 +147,15 @@ void Trace::record_jsonl(const TraceEvent& event, std::string& line) {
 		line += ",\"event\":\"";
 		line += name;
 		line += '"';
-		append_number(line, ",\"domain\":", event.domain);
+		if (event.domain)
+			append_number(line, ",\"domain\":", *event.domain);
 	};
 
-	if (const auto* table = std::get_if<TraceEvent::TableAllocated>(&event.payload)) {
+	if (const auto* config = std::get_if<TraceEvent::IOMMUConfigured>(&event.payload)) {
+		append_header("iommu_config");
+		append_number(line, ",\"page_size\":", config->page_size);
+		append_number(line, ",\"levels\":", config->levels);
+	} else if (const auto* table = std::get_if<TraceEvent::TableAllocated>(&event.payload)) {
 		append_header("table_alloc");
 		append_number(line, ",\"level\":", table->level);
 		append_number(line, ",\"iova\":", table->iova);
@@ -195,9 +204,16 @@ void Trace::record_jsonl(const TraceEvent& event, std::string& line) {
 }
 
 void Trace::record_text(const TraceEvent& event, std::string& line) {
+	if (const auto* config = std::get_if<TraceEvent::IOMMUConfigured>(&event.payload)) {
+		line += "# iommu_config";
+		append_number(line, " ", config->page_size);
+		append_number(line, " ", config->levels);
+		line.push_back('\n');
+		return;
+	}
 	if (const auto* table = std::get_if<TraceEvent::TableAllocated>(&event.payload)) {
 		line.push_back('T');
-		append_number(line, " ", event.domain);
+		append_number(line, " ", *event.domain);
 		append_number(line, " ", table->level);
 		append_number(line, " ", table->iova);
 		line.push_back('\n');
@@ -206,7 +222,7 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 
 	if (const auto* map = std::get_if<TraceEvent::DMAMapPagesCompleted>(&event.payload)) {
 		line += "DM";
-		append_number(line, " ", event.domain);
+		append_number(line, " ", *event.domain);
 		append_number(line, " ", map->req_size_bytes);
 		append_number(line, " ", map->iova);
 		append_number(line, " ", map->physical_base);
@@ -216,7 +232,7 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 	}
 	if (const auto* unmap = std::get_if<TraceEvent::DMAUnmapPagesCompleted>(&event.payload)) {
 		line += "DU";
-		append_number(line, " ", event.domain);
+		append_number(line, " ", *event.domain);
 		append_number(line, " ", unmap->dma_address);
 		line.push_back('\n');
 		return;
@@ -224,7 +240,7 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 
 	if (const auto* stats = std::get_if<IOMMU::Stats>(&event.payload)) {
 		line.push_back('S');
-		append_number(line, " ", event.domain);
+		append_number(line, " ", *event.domain);
 		append_number(line, " ", stats->mapping_size);
 		append_number(line, " ", stats->num_maps);
 		append_number(line, " ", stats->num_unmaps);
@@ -238,7 +254,7 @@ void Trace::record_text(const TraceEvent& event, std::string& line) {
 
 	const auto& completion = std::get<TraceEvent::OperationCompleted>(event.payload);
 	line.push_back('C');
-	append_number(line, " ", event.domain);
+	append_number(line, " ", *event.domain);
 	line += completion.operation == TraceOperation::map ? " M" : " U";
 	append_number(line, " ", completion.mapping_size);
 	append_number(line, " ", completion.num_pgtables);

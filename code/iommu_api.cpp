@@ -127,6 +127,7 @@ IOMMU::IOMMU(PG_SIZES page_size, int levels, std::shared_ptr<Trace> trace)
 		throw std::invalid_argument("Page size must be 4096 or 16384");
 	if (levels < 1 || levels > 4)
 		throw std::invalid_argument("Depth must be between 1 and 4");
+	record({std::nullopt, TraceEvent::IOMMUConfigured{static_cast<std::size_t>(page_size), levels}});
 }
 
 void IOMMU::record(const TraceEvent& event) const noexcept {

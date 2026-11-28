@@ -68,8 +68,6 @@ std::expected<void, std::string> run_sweep(const std::shared_ptr<Trace>& trace) 
 		TRY_ASSIGN(filled, iommu->get_stats(domain));
 		if (filled.mapping_size != iova_range_bytes || filled.per_level.back().num_pgtables != 0)
 			return std::unexpected("Expected the full IOVA range to contain block mappings");
-		std::cout << "\nDomain " << domain << " filled with " << regions_per_domain
-		          << " block mappings. Retiring low to high.\n";
 
 		for (std::size_t region = 0; region < regions_per_domain; ++region) {
 			TRY(dma.unmap_pages(domain, anchors[region], leaf_span));

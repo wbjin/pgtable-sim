@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -13,6 +14,11 @@ namespace pgtable_sim {
 enum class TraceOperation { map, unmap };
 
 struct TraceEvent {
+	struct IOMMUConfigured {
+		std::size_t page_size;
+		int levels;
+	};
+
 	struct TableAllocated {
 		int level;
 		std::uint64_t iova;
@@ -46,10 +52,11 @@ struct TraceEvent {
 		std::uint64_t dma_address;
 	};
 
-	using Payload = std::variant<TableAllocated, MappingChanged, OperationCompleted,
-	                             DMAMapPagesCompleted, DMAUnmapPagesCompleted, IOMMU::Stats>;
+	using Payload =
+	  std::variant<TableAllocated, MappingChanged, OperationCompleted, DMAMapPagesCompleted,
+	               DMAUnmapPagesCompleted, IOMMU::Stats, IOMMUConfigured>;
 
-	int domain;
+	std::optional<int> domain; // Configuration applies to the entire IOMMU.
 	Payload payload;
 };
 
