@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import log2
 from pathlib import Path
 import sys
@@ -28,12 +28,12 @@ if __package__:
     from .iova_overview import IOVAOverview, parse_address
     from .page_table_replay import PageTableReplay
     from .tree_compression import CompressedTree
-    from .trace_reader import TraceFormatError, read_trace
+    from .trace_reader import TraceFile, TraceFormatError, read_trace
 else:
     from iova_overview import IOVAOverview, parse_address
     from page_table_replay import PageTableReplay
     from tree_compression import CompressedTree
-    from trace_reader import TraceFormatError, read_trace
+    from trace_reader import TraceFile, TraceFormatError, read_trace
 
 
 TABLE_COLOR = "#29965f"
@@ -50,15 +50,19 @@ def size_label(size: int) -> str:
 
 
 class TracePlayback:
-    """Cache events for seeking while retaining only the current replay tree."""
+    """Replay a trace list or disk-backed source, retaining only its current tree."""
 
-    def __init__(self, events: list[dict[str, Any]], page_size=None, levels=None) -> None:
+    def __init__(self, events: list[dict[str, Any]] | TraceFile, page_size=None, levels=None) -> None:
         self.events = events
-        self.sequences = [event["sequence"] for event in events]
+        self.sequences = None if isinstance(events, TraceFile) else [event["sequence"] for event in events]
+        self.configuration = None
+        self.table_allocations = []
+        self.trace_extents = {}
         self.replay = PageTableReplay(page_size, levels)
         self.index = -1
         self.table_changes: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
         self.mapping_events: dict[int, dict[str, Any]] = {}
+        self.mapping_counts: dict[int, Counter[int]] = defaultdict(Counter)
         self.table_versions: dict[int, dict[tuple[int, int], int]] = defaultdict(dict)
         self.domain_frames = self._tree_frames(page_size, levels)
         self.domains = sorted(domain for domain in self.domain_frames if domain is not None)
@@ -78,6 +82,14 @@ class TracePlayback:
             name = event["event"]
             if name == "iommu_config":
                 geometry.apply(event)
+                self.configuration = event
+            elif name == "table_alloc":
+                self.table_allocations.append(event)
+            elif name in ("mapping_added", "mapping_removed"):
+                domain, start = event["domain"], event["iova"]
+                end = start + event["span_bytes"]
+                low, high = self.trace_extents.get(domain, (start, end))
+                self.trace_extents[domain] = min(low, start), max(high, end)
             if "domain" not in event:
                 continue
             domain = event["domain"]
@@ -151,12 +163,15 @@ class TracePlayback:
             self.replay.reset()
             self.table_changes.clear()
             self.mapping_events.clear()
+            self.mapping_counts.clear()
             self.table_versions.clear()
             self.index = -1
         for position in range(self.index + 1, index + 1):
             event = self.events[position]
             self.replay.apply(event)
             name = event["event"]
+            if name == "table_alloc" and event["level"] == 0:
+                self.mapping_counts.pop(event["domain"], None)
             if name in ("table_alloc", "mapping_added", "mapping_removed"):
                 for level in range(event["level"] + 1):
                     span = self.replay.table_span(level)
@@ -164,6 +179,8 @@ class TracePlayback:
                     self.table_versions[event["domain"]][key] = position
             if name in ("mapping_added", "mapping_removed"):
                 self.mapping_events[event["domain"]] = event
+                delta = 1 if name == "mapping_added" else -1
+                self.mapping_counts[event["domain"]][event["span_bytes"]] += delta
             if name in ("table_alloc", "mapping_added"):
                 domain, level, iova = event["domain"], event["level"], event["iova"]
                 span = self.replay.table_span(level)
@@ -175,6 +192,8 @@ class TracePlayback:
         self.index = index
 
     def sequence_index(self, sequence: int) -> int:
+        if isinstance(self.events, TraceFile):
+            return self.events.sequence_index(sequence)
         return bisect_right(self.sequences, sequence) - 1
 
     def next_index(self, domain: int, stride: int = 1) -> int:
@@ -226,11 +245,10 @@ class TreeRenderer:
         )
         self._info_signature = None
         self.stats_table = None
-        self.level_table = None
-        self.level_note = None
+        self.mapping_table = None
 
         geometry = PageTableReplay(playback.replay.page_size, playback.replay.levels)
-        config = next((event for event in playback.events if event["event"] == "iommu_config"), None)
+        config = playback.configuration
         if config is not None:
             geometry.apply(config)
         self.levels = geometry.levels or 0
@@ -265,20 +283,22 @@ class TreeRenderer:
             )
 
         self.stats_labels = (
-            "Domain", "Page size", "Levels", "Mapped memory", "Page tables",
-            "Empty tables", "Empty table memory", "Map calls", "Unmap calls", "Report sequence",
+            "Domain", "Page size", "Levels", "Mapped memory", "Total page tables",
+            "Page table memory", "Leaf mappings", "Empty tables", "Empty table memory",
+            "Map calls", "Unmap calls", "Report sequence",
         )
         self.stats_table = self._make_table(
             [[label, "—"] for label in self.stats_labels],
             ["Statistic", "Value"], [0, 0.33, 1, 0.67], [0.66, 0.34],
         )
-        if self.levels:
-            self.level_table = self._make_table(
-                [[f"L{level}", "—", "—"] for level in range(self.levels)],
-                ["Level", "Tables", "Empty"], [0, 0.01, 1, 0.25], [0.24, 0.38, 0.38],
+        self.mapping_sizes = [geometry.block_size(level) for level in reversed(range(self.levels))]
+        if self.mapping_sizes:
+            self.mapping_table = self._make_table(
+                [[size_label(size), "—"] for size in self.mapping_sizes],
+                ["Mapping size", "Current count"], [0, 0.01, 1, 0.25], [0.52, 0.48],
             )
-        self.level_note = self.info_axes.text(
-            0, 0.285, "", transform=self.info_axes.transAxes,
+        self.info_axes.text(
+            0, 0.285, "Leaf mappings to physical pages", transform=self.info_axes.transAxes,
             va="center", fontsize=9, color="#526579",
         )
 
@@ -314,9 +334,7 @@ class TreeRenderer:
         bounds every earlier frame. Leaf bars reserve their full growth space.
         """
         children, leaf_counts, roots = defaultdict(list), defaultdict(int), {}
-        for event in self.playback.events:
-            if event["event"] != "table_alloc":
-                continue
+        for event in self.playback.table_allocations:
             domain, level, base = event["domain"], event["level"], event["iova"]
             key = domain, level, base
             if level == 0:
@@ -526,7 +544,8 @@ class TreeRenderer:
     def _draw_info(self, domain: int | None) -> None:
         replay = self.playback.replay
         stats = replay.stats(domain) if domain in replay.domains else {}
-        signature = (domain, replay.page_size, replay.levels, stats)
+        counts = self.playback.mapping_counts.get(domain, {})
+        signature = (domain, replay.page_size, replay.levels, stats, tuple(sorted(counts.items())))
         if signature == self._info_signature:
             return
         self._info_signature = signature
@@ -540,20 +559,20 @@ class TreeRenderer:
             total = sum(level["num_pgtables"] for level in per_level) if per_level is not None else stats["num_pgtables"]
             empty = sum(level["num_empty_pgtables"] for level in per_level) if per_level is not None else stats["num_empty_pgtables"]
             values += [
-                size_label(stats["mapping_size"]), f"{total:,}", f"{empty:,}",
+                size_label(stats["mapping_size"]), f"{total:,}", size_label(total * replay.page_size),
+                "—", f"{empty:,}",
                 size_label(empty * replay.page_size), f"{stats['num_maps']:,}",
                 f"{stats['num_unmaps']:,}", f"{stats['sequence']:,}",
             ]
         else:
-            values += ["—"] * 7
+            values += ["—"] * 9
+        values[6] = f"{sum(counts.values()):,}" if domain in replay.domains else "—"
         for row, value in enumerate(values, 1):
             self._set_cell(self.stats_table, row, 1, value)
-        if self.level_table is not None:
-            for level in range(self.levels):
-                counts = per_level[level] if per_level is not None else None
-                self._set_cell(self.level_table, level + 1, 1, f"{counts['num_pgtables']:,}" if counts else "—")
-                self._set_cell(self.level_table, level + 1, 2, f"{counts['num_empty_pgtables']:,}" if counts else "—")
-        self.level_note.set_text("" if per_level is not None else "Waiting for a per-level report")
+        if self.mapping_table is not None:
+            for row, size in enumerate(self.mapping_sizes, 1):
+                value = f"{counts.get(size, 0):,}" if domain in replay.domains else "—"
+                self._set_cell(self.mapping_table, row, 1, value)
 
 
 class PageTableViewer:
@@ -814,6 +833,9 @@ class PageTableViewer:
             if not animation.writers.is_available("ffmpeg"):
                 raise RuntimeError("MP4 export requires FFmpeg on PATH")
             writer = animation.FFMpegWriter(fps=fps)
+            # Keep every table discrete and fit the complete trace from frame one.
+            self.renderer.compress = False
+            self.renderer.fit(self.domain)
         frames = self.playback.frame_indices(
             self.domain, self.playback.index, end_index, self.stride,
         )
@@ -836,10 +858,11 @@ def main() -> int:
             "Hover over IOVA for address details; automatic bounds use trace extents.\n"
             "Scroll to zoom; Shift+scroll or the vertical slider pans through tall trees.\n"
             "The initial view fits the whole trace; playback keeps this scale as the tree grows.\n"
+            "MP4 exports use individual tables fitted to the complete trace.\n"
             "Double-click the tree or press F to restore the whole-tree view.\n"
             "Left/Right step through tree changes, Space toggles play, Home restarts.\n"
             "Metadata-only records are applied without creating animation frames.\n"
-            "Playback caches trace events for seeking. MP4 export requires FFmpeg on PATH.\n"
+            "Playback reads trace events from disk. MP4 export requires FFmpeg on PATH.\n"
             "Default batching targets about one minute; --stride 1 shows every tree change."
         ),
     )
@@ -869,8 +892,9 @@ def main() -> int:
         parser.error("--output must end in .png, .gif, or .mp4")
     if args.output:
         plt.switch_backend("Agg")
+    events = None
     try:
-        events = list(read_trace(args.trace))
+        events = TraceFile(args.trace)
         config = next((event for event in events if event["event"] == "iommu_config"), None)
         if events and config is None and args.page_size is None:
             parser.error("older traces require --page-size and --levels")
@@ -900,6 +924,9 @@ def main() -> int:
     except (OSError, UnicodeError, TraceFormatError, RuntimeError) as error:
         print(error, file=sys.stderr)
         return 1
+    finally:
+        if events is not None:
+            events.close()
     return 0
 
 

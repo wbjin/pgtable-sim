@@ -20,6 +20,8 @@ else:
 
 @dataclass(frozen=True)
 class Mapping:
+    """One contiguous mapped run, possibly covering several table entries."""
+
     iova: int
     paddr: int
     span_bytes: int
@@ -121,14 +123,47 @@ class PageTableReplay:
     def _change_mapping(self, event: dict[str, Any]) -> None:
         domain = self.domains[event["domain"]]
         table = self._table(domain, event["level"], event["iova"])
-        index = (event["iova"] - table.base_iova) // self.block_size(table.level)
+        entry_size = self.block_size(table.level)
+        start = event["iova"]
+        span = event["span_bytes"]
+        end = start + span
+
+        def remove(mapping):
+            del table.entries[(mapping.iova - table.base_iova) // entry_size]
+            del domain.mappings[mapping.iova]
+
+        def insert(mapping):
+            table.entries[(mapping.iova - table.base_iova) // entry_size] = mapping
+            domain.mappings[mapping.iova] = mapping
+
         if event["event"] == "mapping_added":
-            mapping = Mapping(event["iova"], event["paddr"], event["span_bytes"])
-            table.entries[index] = mapping
-            domain.mappings[event["iova"]] = mapping
+            # Keep contiguous entries as ranges instead of expanding them into
+            # hundreds of Python objects. This also works with older traces.
+            paddr = event["paddr"]
+            for entry in list(table.entries.values()):
+                if not isinstance(entry, Mapping):
+                    continue
+                if entry.iova + entry.span_bytes == start and entry.paddr + entry.span_bytes == paddr:
+                    remove(entry)
+                    start, paddr = entry.iova, entry.paddr
+                elif end == entry.iova and paddr + end - start == entry.paddr:
+                    remove(entry)
+                    end = entry.iova + entry.span_bytes
+            insert(Mapping(start, paddr, end - start))
         else:
-            del table.entries[index]
-            del domain.mappings[event["iova"]]
+            # A partial unmap may split a previously combined range. Retain
+            # both surviving sides with their corresponding physical offsets.
+            for entry in list(table.entries.values()):
+                if not isinstance(entry, Mapping):
+                    continue
+                entry_end = entry.iova + entry.span_bytes
+                if entry_end <= start or entry.iova >= end:
+                    continue
+                remove(entry)
+                if entry.iova < start:
+                    insert(Mapping(entry.iova, entry.paddr, start - entry.iova))
+                if entry_end > end:
+                    insert(Mapping(end, entry.paddr + end - entry.iova, entry_end - end))
 
 
 def main() -> int:

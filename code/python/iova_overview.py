@@ -93,12 +93,9 @@ class IOVAOverview:
         self.extents = {}
         self.start, self.end = 0, 1
         geometry = PageTableReplay(playback.replay.page_size, playback.replay.levels)
-        for event in playback.events:
-            name = event["event"]
-            if name == "iommu_config":
-                geometry.apply(event)
-            elif name in ("mapping_added", "mapping_removed"):
-                self._include(event["domain"], event["iova"], event["iova"] + event["span_bytes"])
+        self.extents = dict(playback.trace_extents)
+        if playback.configuration is not None:
+            geometry.apply(playback.configuration)
         self.page_size = geometry.page_size or 1
         self._domain = object()
         self._mapping_signature = None
