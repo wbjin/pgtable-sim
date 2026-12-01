@@ -31,5 +31,11 @@ hidden/*
 
 *.jsonl
 
+.env
+.env/*
+
 env
 env/*
+
+output
+output/*

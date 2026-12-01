@@ -1,5 +1,0 @@
-# One 4 KiB mapping, followed by its removal.
-iommu 4096 3
-iommu_domain_alloc
-iommu_map 0 0x1000 0x8000 4096
-iommu_unmap 0 0x1000 4096

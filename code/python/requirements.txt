@@ -1,2 +1,10 @@
+# Python 3.9+; see README.md for system dependencies and setup.
+
+# Plotting, interactive widgets, and animation writers.
 matplotlib>=3.7
+
+# Raster images and the GIF animation writer.
 Pillow>=9
+
+# Install FFmpeg separately for MP4 export; its executable must be on PATH.
+# Interactive windows also need a GUI backend (e.g. Tkinter) and a display.
