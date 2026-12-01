@@ -1,4 +1,4 @@
-# Python 3.9+; see README.md for system dependencies and setup.
+# Python 3.9+; see the project root README.md for setup and system dependencies.
 
 # Plotting, interactive widgets, and animation writers.
 matplotlib>=3.7
